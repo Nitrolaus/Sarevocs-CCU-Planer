@@ -1,8 +1,10 @@
 import { app, BrowserWindow, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import assert from 'node:assert/strict';
 import { RsiLogin } from '../src/importers/rsi';
 import { SessionVault } from '../src/security/session-vault';
+import { SessionHistory } from '../src/diagnostics/session-history';
 const argument = (key: string) => process.argv.find(x => x.startsWith(key + '='))?.slice(key.length + 1);
 const root = path.resolve(argument('--test-root')!);
 const phase = argument('--phase');
@@ -22,7 +24,9 @@ const expected = [
 ];
 app.whenReady().then(async () => {
   const vault = new SessionVault(path.join(root, 'Anmeldung'), safeStorage, app.getPath('sessionData'));
-  const login = new RsiLogin(vault, undefined, undefined, (id, identity) => id === account && identity.reference === 'SYNTHETIC_HANDLE');
+  const history = new SessionHistory(path.join(root, 'diagnosis'), '0.3.137');
+  const login = new RsiLogin(vault, undefined, undefined, (id, identity) => id === account && identity.reference === 'SYNTHETIC_HANDLE',
+    undefined, undefined, undefined, history);
   const parent = new BrowserWindow({ show: false, webPreferences: { sandbox: true, nodeIntegration: false } });
   const fixture = path.join(root, 'offline.html'); fs.writeFileSync(fixture, `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'"><span class="c-account-sidebar__profile-info-handle">SYNTHETIC_HANDLE</span>${duplicateHandle?'<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_HANDLE</span>':''}<ul class="list-items"><li><div class="empty-list"></div></li></ul>`);
   let navigations = 0;
@@ -48,6 +52,22 @@ app.whenReady().then(async () => {
       await login.probe(account);
     }
     await login.close(account);
+    const events = history.entries().map(row => row.event);
+    assert.ok(events.includes('remember-on') && events.includes('load-missing') && events.includes('save-saved'));
+    if (phase === 'read') assert.ok(events.lastIndexOf('load-ready') > events.indexOf('save-saved'));
+    if (phase === 'read' && !mixed && !duplicateHandle) {
+      const brokenId = 'aea90e71-569f-47da-ab36-d66415ea4473';
+      const brokenFile = path.join(vault.directory, brokenId + '.session.enc');
+      fs.writeFileSync(brokenFile, 'SYNTHETIC_SECRET_IN_CORRUPT_FIXTURE');
+      await assert.rejects(vault.load(brokenId, false, history));
+      assert.equal(history.entries().at(-1)?.event, 'load-decrypt-failed');
+      fs.writeFileSync(brokenFile, await safeStorage.encryptStringAsync('{"private":"SYNTHETIC_SECRET_IN_CORRUPT_FIXTURE"}'));
+      await assert.rejects(vault.load(brokenId, false, history));
+      assert.equal(history.entries().at(-1)?.event, 'load-invalid');
+      await vault.remove(brokenId);
+    }
+    const diagnosticText = fs.readFileSync(path.join(root, 'diagnosis', 'sitzungsverlauf.json'), 'utf8');
+    for (const forbidden of [account, 'SYNTHETIC_', ...expected.flatMap(cookie => [cookie.name, cookie.value])]) assert.ok(!diagnosticText.includes(forbidden));
     const stored = await vault.load(account);
     const settings = await vault.status(account);
     const result = { status: phase === 'write' || allFieldsMatch ? 'PASS' : 'FAIL', phase, case: duplicateHandle ? 'duplicate-handle' : mixed ? 'nonsecure-auth' : 'secure-only',

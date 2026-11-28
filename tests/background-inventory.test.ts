@@ -31,6 +31,39 @@ function setup(account = profile()) {
   return { account, accounts, lookup, cache };
 }
 
+test('Wiederverbindungsnachweis gilt nur für das erfolgreich im Hintergrund geprüfte Profil', async () => {
+  const { account, accounts, lookup, cache } = setup();
+  const other = profile(); accounts.set(other.id, other);
+  let outcome: 'ready' | 'error' | 'missing' = 'ready';
+  const coordinator = new BackgroundInventory(cache, lookup, async id => {
+    if (outcome === 'error') throw new Error('synthetic transport failure');
+    return outcome === 'ready' ? candidate(lookup(id)) : null;
+  }, async () => {});
+  const snapshot = () => coordinator.snapshot(account.id);
+  assert.equal(snapshot().restoredFromSavedSession, false);
+  await coordinator.refresh(account.id);
+  assert.equal(snapshot().restoredFromSavedSession, true);
+  assert.equal(coordinator.snapshot(other.id).restoredFromSavedSession, false);
+  const restarted = new BackgroundInventory(cache, lookup, async () => null, async () => {});
+  assert.equal(restarted.snapshot(account.id).restoredFromSavedSession, false);
+  coordinator.observe(account.id, candidate(account));
+  assert.equal(snapshot().status, 'connected');
+  assert.equal(snapshot().restoredFromSavedSession, false);
+  await coordinator.refresh(account.id);
+  outcome = 'error';
+  const attempt = coordinator.refresh(account.id);
+  assert.equal(snapshot().restoredFromSavedSession, false);
+  await attempt;
+  assert.equal(snapshot().status, 'unavailable');
+  assert.equal(snapshot().restoredFromSavedSession, false);
+  outcome = 'missing'; await coordinator.refresh(account.id);
+  assert.equal(snapshot().status, 'auth-required');
+  assert.equal(snapshot().restoredFromSavedSession, false);
+  outcome = 'ready'; await coordinator.refresh(account.id);
+  await coordinator.cancel(account.id);
+  assert.equal(snapshot().restoredFromSavedSession, false);
+});
+
 test('Cache erscheint sofort während Restore; Erfolg ersetzt Revision und unveränderte Payload wird nicht wiederholt', { timeout: 5000 }, async () => {
   const { account, cache, lookup } = setup(), pending = deferred<ImportCandidate | null>();
   const saved = cache.save(account, candidate(account)); cache.writes = 0;

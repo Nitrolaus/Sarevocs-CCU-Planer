@@ -37,6 +37,7 @@ import {inventoryAddons, type AddonCategory} from '../domain/inventory-addons';
 import type {MarketSnapshot} from '../market/model';
 import {PaintAdvisor} from './PaintAdvisor';
 import {ProfileDialog} from './ProfileDialog';
+import {SessionReportButton} from './SessionReportButton';
 import {StoreCreditBadge} from './StoreCreditBadge';
 import { ConciergeCard } from './ConciergeCard';
 import { HangarProgress } from './HangarProgress';
@@ -140,6 +141,7 @@ function App() {
   }, [page, filter]);
   const [lastSeen, setLastSeen] = useState<LastSeen | null>(null);
   const [backgroundStatus, setBackgroundStatus] = useState<BackgroundSnapshot['status']>('idle');
+  const [restoredFromSavedSession, setRestoredFromSavedSession] = useState(false);
   const [backgroundPending, setBackgroundPending] = useState(false);
   const [hangarProgress, setHangarProgress] = useState<BackgroundSnapshot['progress']>();
   const selectedAccount = useRef(''); const selectionEpoch = useRef(0);
@@ -168,7 +170,11 @@ function App() {
   }
   const account = state?.accounts.find(a => a.id === accountId);
   function current(id: string, epoch: number) { return selectedAccount.current === id && selectionEpoch.current === epoch; }
-  function connectionStatus(status: BackgroundSnapshot['status']) { statusRef.current = status; setBackgroundStatus(status); }
+  function connectionStatus(status: BackgroundSnapshot['status'], restored = false) {
+    statusRef.current = status;
+    setBackgroundStatus(status);
+    setRestoredFromSavedSession(status === 'connected' && restored);
+  }
   function displayAccount(id: string) {
     if (selectedAccount.current === id) return;
     selectedAccount.current = id; selectionEpoch.current++; backgroundEpoch.current++; knownRevision.current = undefined;
@@ -188,7 +194,7 @@ function App() {
     // Equal revisions deliberately omit view; never erase a still valid cached view in that case.
     if (snapshot.view !== undefined) setLastSeen(snapshot.view);
     historyTooltips.current.activate(id, snapshot.revision ?? undefined);
-    knownRevision.current = snapshot.revision ?? undefined; connectionStatus(snapshot.status);
+    knownRevision.current = snapshot.revision ?? undefined; connectionStatus(snapshot.status, snapshot.restoredFromSavedSession === true);
     setHangarProgress(snapshot.progress);
   }
   useEffect(() => {
@@ -440,6 +446,7 @@ function App() {
       </div>
       <div className="connection-actions"><button className="primary" disabled={busy || (page === 'market' && connectionBusy) || (page === 'inventory' && (filter === 'Loaner & Beiboote' ? loanerSnapshot.pending : !account || account.mode !== 'real' || connectionBusy))}
         onClick={() => page === 'paints' ? void call({action:'paints.refresh'}).catch(()=>setError('Paint-Preise konnten nicht gelesen werden.')) : page === 'inventory' && filter === 'Loaner & Beiboote' ? void call<LoanerSnapshot>({ action: 'loaners.refresh' }).then(setLoanerSnapshot).catch(() => setLoanerSnapshot(s => ({ ...s, error: true }))) : page === 'market' ? void updatePlanner() : page !== 'inventory' ? void call({ action: 'market.refresh' }).catch(() => setError('Marktdaten konnten nicht aktualisiert werden.')) : void updateBackground(!viewingBuybacks && backgroundStatus === 'auth-required')}>{t(page === 'inventory' && !viewingBuybacks && filter !== 'Loaner & Beiboote' && backgroundStatus === 'auth-required' && !connectionBusy ? 'Anmelden' : 'Daten aktualisieren')}</button>
+        <SessionReportButton key={accountId} restoredFromSavedSession={restoredFromSavedSession} />
       </div>
     </section>}
       {page === 'inventory' && connectionBusy && <HangarProgress progress={hangarProgress}

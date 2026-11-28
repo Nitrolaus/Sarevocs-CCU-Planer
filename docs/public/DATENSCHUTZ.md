@@ -1,5 +1,9 @@
 # Lokale Daten und Schutzgrenzen
 
+Über „Bugreport senden“ neben der RSI-Anmeldung kannst du den vollständigen Bericht ansehen. Er zeigt die Programm-, Windows- und Laufzeitversionen und einen gemeinsamen Verlauf in UTC. Er umfasst bis zu 64 Sitzungsereignisse sowie 48 Verbindungsereignisse der letzten 14 Tage für die Planerprofile dieses Windows-Benutzers. Beispiele sind Fehler beim Entschlüsseln, Zeitüberschreitungen, HTTP-Fehlercodes oder eine Unterbrechung beim Hangarlesen.
+
+Wenn du nach der Vorschau die Support-PIN eingibst und „Bugreport senden“ wählst, übergibt der Planer eine E-Mail an dein eingerichtetes Windows-Mailprogramm. Mailtext und „Bugreport.txt“ enthalten denselben angezeigten Bericht. Cookies, Zugangsdaten, Profilnamen und Hangarinhalte sind ausgeschlossen. Empfänger ist ccubot@pm.me. Deine Absenderadresse ist für den Empfänger sichtbar. Der Planer merkt sich lokal den Zeitpunkt des letzten Versandversuchs. Zwischen zwei Versuchen liegen mindestens zehn Minuten.
+
 Mit „Exportieren …“ erzeugst du ausdrücklich eine Excel- oder PDF-Datei am selbst gewählten Speicherort. Sie enthält deinen lokalen Profilnamen sowie die ausgewählten Bestands-, Ketten- oder Angebotsdaten. Diese Angaben sind beim Weitergeben der Datei für den Empfänger lesbar. Anmeldecookies, Schlüssel, Passwort, MFA und rohe Sitzungs-/Quelldaten werden nicht in diesen Bericht übernommen. Der Export benötigt keine neue RSI-Anmeldung und überträgt die Datei nicht automatisch.
 
 Die Testauslieferung enthält ausschließlich Programmcode, eigene Symbole, notwendige Laufzeitkomponenten und synthetische Testdaten. Inventar, Profilnamen, gespeicherte Sitzungen, Schlüssel, Diagnosen, lokale Einstellungen und ausgewählte Zielschiffe werden nicht übernommen.

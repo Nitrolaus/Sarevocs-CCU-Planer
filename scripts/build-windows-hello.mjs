@@ -24,13 +24,14 @@ export function buildWindowsHelpers() {
   const includes = [path.join(vc, 'include'), ...['shared', 'ucrt', 'um', 'winrt', 'cppwinrt']
     .map(folder => path.join(kits, 'Include', sdkVersion, folder))];
   const libraries = [path.join(vc, 'lib', 'x64'), ...['um', 'ucrt'].map(folder => path.join(kits, 'Lib', sdkVersion, folder, 'x64'))];
-  function compile(name, dependencies) {
+  function compile(name, dependencies, options = []) {
     execFileSync(path.join(vc, compilerPath), [
       '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/Fe:build/' + name + '.exe', '/Fo:work/temp/' + name + '.obj',
-      ...includes.map(value => '/I' + value), 'native/' + name + '.cpp', ...dependencies,
+      ...options, ...includes.map(value => '/I' + value), 'native/' + name + '.cpp', ...dependencies,
       '/link', ...libraries.map(value => '/LIBPATH:' + value),
     ], { stdio: 'inherit', windowsHide: true });
   }
   compile('hello-consent', ['runtimeobject.lib', 'user32.lib', 'ole32.lib', 'oleaut32.lib']);
   compile('session-acl', ['advapi32.lib']);
+  compile('report-mail', [], ['/utf-8']);
 }

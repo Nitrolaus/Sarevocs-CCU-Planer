@@ -6,9 +6,9 @@ import type { SessionSaveResult } from '../importers/rsi';
 import type { UpgradeHistoryResult } from '../domain/upgrade-history';
 
 export type BackgroundStatus = 'idle' | 'connecting' | 'connected' | 'auth-required' | 'unavailable';
-export type BackgroundSnapshot = { status: BackgroundStatus; revision: string | null; changed: boolean; view?: LastSeen | null; progress?: HangarRefreshProgress };
+export type BackgroundSnapshot = { status: BackgroundStatus; restoredFromSavedSession?: boolean; revision: string | null; changed: boolean; view?: LastSeen | null; progress?: HangarRefreshProgress };
 export type AuthorizationSnapshot = BackgroundSnapshot & { sessionSave: SessionSaveResult };
-type StoredState = { status: BackgroundStatus; view: LastSeen | null; conciergeRank?: ObservedConciergeRank; purchaseSession?: string };
+type StoredState = { status: BackgroundStatus; restoredFromSavedSession: boolean; view: LastSeen | null; conciergeRank?: ObservedConciergeRank; purchaseSession?: string };
 
 /** Each result belongs to a profile and generation. This class never stages or commits an import. */
 export class BackgroundInventory {
@@ -25,18 +25,18 @@ export class BackgroundInventory {
     if (!state) {
       let view: LastSeen | null = null;
       try { view = account.mode === 'real' ? this.cache.load(account) : null; } catch { /* A cache failure never prevents startup or accepted inventory access. */ }
-      state = { status: 'idle', view }; this.states.set(id, state);
+      state = { status: 'idle', restoredFromSavedSession: false, view }; this.states.set(id, state);
     }
     if (state.view) {
       try { this.cache.assertIdentity(account, state.view); }
-      catch { state.view = null; state.status = 'unavailable'; state.conciergeRank = undefined; }
+      catch { state.view = null; state.status = 'unavailable'; state.restoredFromSavedSession = false; state.conciergeRank = undefined; }
     }
     return state;
   }
   snapshot(id: string, knownRevision?: string): BackgroundSnapshot {
     const state = this.state(id), revision = state.view?.revision ?? null;
     const changed = revision !== (knownRevision ?? null);
-    return { status: state.status, revision, changed, ...(changed ? { view: state.view } : {}) };
+    return { status: state.status, restoredFromSavedSession: state.restoredFromSavedSession, revision, changed, ...(changed ? { view: state.view } : {}) };
   }
   conciergeRank(id: string): ObservedConciergeRank | undefined {
     const state = this.state(id);
@@ -64,6 +64,7 @@ export class BackgroundInventory {
   private publish(id: string, candidate: ImportCandidate, conciergeRank?: ObservedConciergeRank): LastSeen {
     if (this.stopping) throw new Error('Background stopped');
     const state = this.state(id);
+    state.restoredFromSavedSession = false;
     const view = this.cache.save(this.account(id), candidate, state.view);
     state.view = view; state.status = 'connected'; state.conciergeRank = conciergeRank;
     state.purchaseSession = this.observedPurchaseSession?.(candidate);
@@ -73,7 +74,7 @@ export class BackgroundInventory {
     if (this.stopping || this.account(id).mode !== 'real') return Promise.resolve();
     const existing = this.jobs.get(id); if (existing) return existing;
     const state = this.state(id), epoch = (this.epochs.get(id) ?? 0) + 1;
-    this.epochs.set(id, epoch); state.status = 'connecting'; state.conciergeRank = undefined;
+    this.epochs.set(id, epoch); state.status = 'connecting'; state.restoredFromSavedSession = false; state.conciergeRank = undefined;
     const current = () => !this.stopping && this.epochs.get(id) === epoch;
     const job = (async () => {
       try {
@@ -82,7 +83,10 @@ export class BackgroundInventory {
         if (!current()) return;
         const candidate = await this.restore(id);
         if (!current()) return;
-        if (candidate) this.publish(id, candidate); else state.status = 'auth-required';
+        if (candidate) {
+          this.publish(id, candidate);
+          state.restoredFromSavedSession = true;
+        } else state.status = 'auth-required';
       } catch (error) {
         if (!current()) return;
         const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
@@ -96,7 +100,7 @@ export class BackgroundInventory {
   }
   async cancel(id: string): Promise<void> {
     const state = this.states.get(id);
-    if (state) { state.conciergeRank = undefined; state.purchaseSession = undefined; }
+    if (state) { state.restoredFromSavedSession = false; state.conciergeRank = undefined; state.purchaseSession = undefined; }
     const job = this.jobs.get(id); if (!job) return;
     this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1);
     this.state(id).status = 'idle';

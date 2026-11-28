@@ -112,6 +112,33 @@ export class ConnectionDiagnostics implements DiagnosticSink {
     if (!path.isAbsolute(directory) || !/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(version)) throw new Error('Invalid diagnostic configuration');
     this.file = path.join(directory, 'rsi-verbindung.json');
   }
+  entries(): StoredEvent[] {
+    try {
+      if (!fs.lstatSync(this.directory).isDirectory()) return [];
+      const stat = fs.lstatSync(this.file);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_DIAGNOSTIC_BYTES) return [];
+      const fd = fs.openSync(this.file, 'r');
+      let bytes: Buffer;
+      try {
+        const size = fs.fstatSync(fd).size;
+        if (size === 0 || size > MAX_DIAGNOSTIC_BYTES) return [];
+        bytes = Buffer.alloc(size);
+        if (fs.readSync(fd, bytes, 0, size, 0) !== size) return [];
+      } finally { fs.closeSync(fd); }
+      const previous = JSON.parse(bytes.toString('utf8'));
+      if (previous?.schemaVersion !== 1 || !Array.isArray(previous.events)) return [];
+      const history: StoredEvent[] = [];
+      for (const old of previous.events.slice(-MAX_DIAGNOSTIC_EVENTS)) {
+        const clean = allowedEvent(old);
+        if (!clean || typeof old.at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(old.at)) continue;
+        const time = Date.parse(old.at);
+        if (!Number.isFinite(time) || new Date(time).toISOString() !== old.at) continue;
+        const version = typeof old.appVersion === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(old.appVersion) ? old.appVersion : undefined;
+        history.push({...clean, at:old.at, ...(version ? {appVersion:version} : {})});
+      }
+      return history;
+    } catch { return []; }
+  }
   record(value: ConnectionEvent): boolean {
     let temporary: string | undefined;
     try {
@@ -124,25 +151,9 @@ export class ConnectionDiagnostics implements DiagnosticSink {
       }
       fs.mkdirSync(this.directory, { recursive: true });
       if (fs.lstatSync(this.directory).isSymbolicLink()) return false;
-      const history: StoredEvent[] = [];
-      if (fs.existsSync(this.file)) {
-        const stat = fs.lstatSync(this.file);
-        if (!stat.isFile() || stat.isSymbolicLink()) return false;
-        if (stat.size <= MAX_DIAGNOSTIC_BYTES) {
-          try {
-            const previous = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-            if (previous.schemaVersion === 1 && Array.isArray(previous.events)) {
-              for (const old of previous.events.slice(-(MAX_DIAGNOSTIC_EVENTS - 1))) {
-                const safe = allowedEvent(old);
-                if (safe && typeof old.at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(old.at)) {
-                  const oldVersion = typeof old.appVersion === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(old.appVersion) ? old.appVersion : undefined;
-                  history.push({ ...safe, at: old.at, ...(oldVersion ? { appVersion: oldVersion } : {}) });
-                }
-              }
-            }
-          } catch { /* Malformed old diagnostics never enter the new log or block the connection. */ }
-        }
-      }
+      const existing = fs.lstatSync(this.file, {throwIfNoEntry:false});
+      if (existing && (!existing.isFile() || existing.nlink !== 1)) return false;
+      const history = this.entries().slice(1 - MAX_DIAGNOSTIC_EVENTS);
       history.push({ ...clean, at: new Date().toISOString(), appVersion: this.version });
       const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, appVersion: this.version, events: history }, null, 2) + '\n');
       if (bytes.length > MAX_DIAGNOSTIC_BYTES) return false;

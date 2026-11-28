@@ -1,0 +1,16 @@
+.connection-actions:has(.session-report-dialog),.connection-actions:has(.session-diagnostics){flex-wrap:wrap;justify-content:flex-end}
+dialog.session-report-dialog{width:min(654px,calc(100vw - 28px));max-height:calc(100vh - 30px);box-sizing:border-box;margin:auto;padding:clamp(16px,3vw,28px);overflow:auto;border:1px solid #53717c;border-radius:13px;background:#192932;color:#e6eff3;box-shadow:0 16px 55px #02090fa8;color-scheme:dark}
+.session-report-dialog::backdrop{background:rgba(3,10,15,.64)}
+.session-report-dialog .session-report-title{display:flex;align-items:center;justify-content:flex-start;gap:12px;margin-bottom:9px}
+.session-report-title span{width:33px;height:33px;flex-shrink:0;border-radius:7px;background:#183f42;color:#7de3d6;display:grid;place-items:center}
+.session-report-title svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round}
+.session-report-title h2{font-size:24px;line-height:1.25;margin:0}
+.session-report-dialog .session-report-intro{margin:0 0 18px;font-size:16px;color:#becfd5}
+.session-report-label{font-size:14px;font-weight:600}
+.session-report-dialog .session-report-text{width:100%;height:clamp(90px,30vh,228px);box-sizing:border-box;display:block;margin:6px 0 17px;padding:12px 15px;background:#0e1b22;color:#d6e5e9;border-radius:7px;border:1px solid #3b5560;font:14px/1.6 Consolas,monospace;resize:vertical}
+.session-report-fields{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.session-report-recipient{margin-top:5px}
+.session-report-dialog .session-report-fields input{display:block;box-sizing:border-box;width:108px;height:35px;margin:3px 0 0;padding:4px 9px}
+.session-report-dialog .session-report-hint{font-size:13px;color:#b2c6d0;margin:12px 0 0;line-height:1.4}
+.session-report-dialog .session-report-feedback{font-size:14px;color:#d6e5ea;margin:10px 0 0}
+.session-report-dialog footer{display:flex;justify-content:flex-end;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid #344952;margin-top:17px;padding:15px 0 0}

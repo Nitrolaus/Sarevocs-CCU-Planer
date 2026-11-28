@@ -1,7 +1,9 @@
 import React, { createContext, useContext } from 'react';
 import {paintEnglish} from './paint-english';
+import {sessionReportEnglish} from './session-report-english';
 export const LanguageContext=createContext<'de'|'en'>('de');
 const english:Record<string,string>={
+  ...sessionReportEnglish,
   'Gemeinsamer Kaufpreis':'Shared purchase price',
   'Gemeinsamer Kaufpreis mehrerer CCUs, kein belegter Einzelpreis je CCU.':'Shared purchase price for several CCUs, not a documented individual price per CCU.',
   'Bestandsdetails':'Inventory details',

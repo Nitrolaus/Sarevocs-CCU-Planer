@@ -17,6 +17,8 @@ import { packageShareEditSchema } from '../planner/package-shares';
 import {fleetSelectionSchema,fleetOptionsSchema} from '../export/fleetyards';
 export const commandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('state') }).strict(),
+  z.object({ action: z.literal('sessionReport.preview') }).strict(),
+  z.object({ action: z.literal('sessionReport.send'), id: z.uuid(), pin: z.string().regex(/^\d{4}$/) }).strict(),
   z.object({ action: z.literal('help.openRsi'), topic: rsiHelpTopicSchema }).strict(),
   z.object({ action: z.literal('help.openResource'), resource: helpResourceSchema }).strict(),
   z.object({ action: z.literal('help.readDocument'), document: helpDocumentSchema }).strict(),

@@ -31,10 +31,11 @@ function guid(name) {
 }
 const identity=productIdentity(JSON.parse(fs.readFileSync(path.join(source,'../../package.json'),'utf8')).version);
 fs.writeFileSync(path.join(buildDir,'PackageIdentity.json'),JSON.stringify(identity,null,2)+'\n');
-const manifest = readManifest('msi136.tsv');
+const manifest = readManifest('msi137.tsv');
 const previous = readManifest('msi129.tsv','015cf909ce4fa65f8d83c8c89cc50ae83307bef9d5891cc3957f2acf16d73764');
-if (manifest.size !== previous.size || [...previous.keys()].some(name => !manifest.has(name))) {
-  throw Error('The in-place MSI update must keep the existing file components.');
+const expectedFiles = new Set([...previous.keys(), 'resources/app.asar.unpacked/build/report-mail.exe']);
+if (manifest.size !== expectedFiles.size || [...expectedFiles].some(name => !manifest.has(name))) {
+  throw Error('The MSI payload must contain the existing components and the report mail helper.');
 }
 const pins = JSON.parse(fs.readFileSync(path.join(source, 'cab-manifests.json'), 'utf8'));
 const legacy = new Map(Object.entries(pins).map(([build, expectedDigest]) => {
@@ -48,6 +49,7 @@ const header = [
   `constexpr wchar_t currentMsiVersion[] = L"${identity.version}";`,
 ];
 for(const [id,entries] of [['currentMsiFiles',manifest], ['msi129',previous],
+  ['msi136',readManifest('msi136.tsv','bd03d26c81af2ff5c9af96cf436b7f5c6270c93430d2aa3423c97fe04a57e9ce')],
   ['msi135',readManifest('msi135.tsv','4ad62e4964520de9446f96b5899b40d865937bc8f3c3b89671067b202b02e7fc')],
   ['msi134',readManifest('msi134.tsv','dd17ca3456bce0654c770bbeac4b929f91887e708270d0ba8f5d411f239e1241')],
   ['msi133',readManifest('msi133.tsv','6bed5dc514079def2a6ef3104a4086fbb256f32964f82f8c965ec2ed6b35d456')],

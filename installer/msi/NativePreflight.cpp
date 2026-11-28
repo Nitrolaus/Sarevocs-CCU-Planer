@@ -43,11 +43,17 @@ constexpr const wchar_t* previousProducts[] = {
     L"{3987765A-5A82-5752-8164-AAFC39DCEB2E}",
     L"{862794E1-F3FB-53AC-8CFD-685AEB3CA96F}",
     L"{40A93E45-D2E9-52E1-8641-164925513C9A}",
+    L"{AA46E6E0-CCC2-5A04-842E-FE40480A954A}",
 };
 
 void require(bool test, const wstring& reason) { if (!test) throw reason; }
 bool same(const wstring& a, const wstring& b) {
     return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE) == CSTR_EQUAL;
+}
+bool previousUsesCurrentMarker(const wstring& code) {
+    // MSI 0.3.121 and its successors share the current component marker.
+    const auto products = std::span(previousProducts).subspan(3);
+    return std::any_of(products.begin(),products.end(),[&](const wchar_t* product) { return same(code,product); });
 }
 wstring trimSlash(wstring s) { while (s.size()>3 && s.back()==L'\\') s.pop_back(); return s; }
 bool within(const wstring& child, const wstring& parent) {
@@ -252,10 +258,11 @@ MsiInstall upgradeSource(MSIHANDLE s) {
         found=code;
     }
     require(same(found,property(s,L"WIX_UPGRADE_DETECTED")),L"Die gefundene MSI-Installation konnte nicht eindeutig geprüft werden.");
-    return found.empty()?MsiInstall{}:registeredMsi(found,(same(found,previousProducts[3])||same(found,previousProducts[4])||same(found,previousProducts[5])||same(found,previousProducts[6])||same(found,previousProducts[7])||same(found,previousProducts[8])||same(found,previousProducts[9]))?markerGuid:legacyMarkerGuid);
+    return found.empty()?MsiInstall{}:registeredMsi(found,previousUsesCurrentMarker(found)?markerGuid:legacyMarkerGuid);
 }
 
 std::span<const KnownFile> installedFiles(const MsiInstall& installation) {
+    if(same(installation.code,previousProducts[10]) && installation.version==L"0.3.136") return msi136;
     if(same(installation.code,previousProducts[9]) && installation.version==L"0.3.135") return msi135;
     if(same(installation.code,previousProducts[8]) && installation.version==L"0.3.134") return msi134;
     if(same(installation.code,previousProducts[7]) && installation.version==L"0.3.133") return msi133;
@@ -308,7 +315,7 @@ void resolveRoot(MSIHANDLE s) {
     auto token=effectiveToken();
     bool installed=!property(s,L"Installed").empty();
     const auto msi=installed?registeredMsi(property(s,L"ProductCode"),markerGuid):upgradeSource(s);
-    const bool modernSource=!msi.root.empty() && (same(msi.code,previousProducts[3])||same(msi.code,previousProducts[4])||same(msi.code,previousProducts[5])||same(msi.code,previousProducts[6])||same(msi.code,previousProducts[7])||same(msi.code,previousProducts[8])||same(msi.code,previousProducts[9]));
+    const bool modernSource=!msi.root.empty() && previousUsesCurrentMarker(msi.code);
     HKEY current=nullptr;
     require(RegOpenCurrentUser(KEY_READ,&current)==ERROR_SUCCESS,L"Cannot read user's registry.");
     Key user(current), product=openKey(current,(installed||modernSource)?registration:legacyRegistration), arp=openKey(current,legacyArp);

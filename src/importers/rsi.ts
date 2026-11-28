@@ -7,6 +7,7 @@ import { SessionVault, type StoredCookie } from '../security/session-vault';
 import { captureRsiCookie, hasAuthenticationCookie, isAuthenticationCookieName, purchaseSessionProof } from '../security/rsi-cookies';
 import { isDeepStrictEqual } from 'node:util';
 import { connectionResource, connectionTarget, diagnosticLabel, networkErrorName, protectNavigationWarnings, HANGAR_OBSERVATIONS, type ConnectionEvent, type DiagnosticSink } from '../diagnostics/connection';
+import type { SessionHistorySink } from '../diagnostics/session-history';
 import { RSI_PAGE_PROBE, RSI_CONNECTION_PROBE, RSI_HANDLE_PROBE, rsiFetchPageProbe } from './rsi-page';
 import { CREDIT_URL, CREDIT_CSRF_PROBE, readStoreCredit } from './rsi-credit';
 import { buybackFetchProbe, buybackPageUrl, isBuybackListRead, readBuybacks } from './rsi-buyback';
@@ -51,7 +52,8 @@ export class RsiLogin {
     private canRemember: (id: string, identity: RsiIdentity) => boolean = () => false,
     private creditTransport = async () => session.fromPartition('credit-read-' + randomUUID(), {cache: false}),
     private purchaseReader = readPurchases,
-    private readPoundHistory?: () => Promise<ReadonlyMap<string,PoundRate>>) { protectNavigationWarnings(); }
+    private readPoundHistory?: () => Promise<ReadonlyMap<string,PoundRate>>,
+    private history?: SessionHistorySink) { protectNavigationWarnings(); }
   private record(event: ConnectionEvent): string {
     let saved = false;
     try { saved = this.diagnostics?.record(event) ?? false; } catch { /* Diagnostics must not break login or cleanup. */ }
@@ -89,7 +91,16 @@ export class RsiLogin {
     const attempt: RestoreAttempt = { cancelled: false, timedOut: false, done, finish };
     this.attempts.set(accountId, attempt);
     // Defer work until both registries exist, including cancellation before vault.load finishes.
-    const task = Promise.resolve().then(() => this.restoreSaved(accountId, parent, attempt));
+    this.history?.record('restore-start');
+    const task = Promise.resolve().then(() => this.restoreSaved(accountId, parent, attempt)).then(candidate => {
+      if (candidate) this.history?.record('restore-connected');
+      return candidate;
+    }, error => {
+      if (attempt.timedOut) this.history?.record('restore-timeout');
+      else if (error instanceof BackgroundRestoreError) this.history?.record(`restore-${error.code}`);
+      else this.history?.record('restore-unavailable');
+      throw error;
+    });
     this.restores.set(accountId, { attempt, task });
     return task;
   }
@@ -97,14 +108,17 @@ export class RsiLogin {
     let deadline = Infinity;
     const active = () => {
       if (attempt.cancelled || this.stopping || parent.isDestroyed()) throw new BackgroundRestoreError('cancelled');
-      if (attempt.timedOut || Date.now() >= deadline) throw new BackgroundRestoreError('unavailable');
+      if (attempt.timedOut || Date.now() >= deadline) {
+        attempt.timedOut = true;
+        throw new BackgroundRestoreError('unavailable');
+      }
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     let candidate: ImportCandidate | null = null;
     let failure: BackgroundRestoreError | null = null;
     try {
       active();
-      const restored = await this.vault.load(accountId, false);
+      const restored = await this.vault.load(accountId, false, this.history);
       active();
       if (hasAuthenticationCookie(restored)) {
         deadline = Date.now() + 60000;
@@ -190,7 +204,8 @@ export class RsiLogin {
       await this.closeSession(accountId);
     }
     ensureActive();
-    const restored = restoredBackground ?? (remember ? await this.vault.load(accountId) : []);
+    if (!background) this.history?.record(remember ? 'remember-on' : 'remember-off');
+    const restored = restoredBackground ?? (remember ? await this.vault.load(accountId, true, this.history) : []);
     ensureActive();
     const isolated = session.fromPartition('rsi-' + randomUUID(), { cache: false });
     try {
@@ -202,7 +217,10 @@ export class RsiLogin {
           ...(cookie.expirationDate === undefined ? {} : { expirationDate: cookie.expirationDate }) });
       }
       ensureActive();
-    } catch (error) { await isolated.clearStorageData(); await isolated.clearCache(); throw error; }
+    } catch (error) {
+      if (!attempt?.cancelled && !attempt?.timedOut && !this.stopping && !parent.isDestroyed()) this.history?.record('restore-injection-failed');
+      await isolated.clearStorageData(); await isolated.clearCache(); throw error;
+    }
     const state: RsiSession = { session: isolated, remember: background ? false : remember, closing: false, closeTask: null, failure: null,
       automatic, returnPending: null, hangarTransitioned: false, background, hideHangar,
       loginDocument: false, navigationRevision: 0, restoreFailure: null };
@@ -552,9 +570,10 @@ export class RsiLogin {
     checkWindow();
     // The account sidebar can finish rendering while the hangar pages are being read.
     if (candidate.document.account.identityKind === 'manual-reference' && hasAuthenticationCookie(snapshot)) {
-      // A remembered interactive login must not miss an asynchronously rendered identity.
+      // A restored session starts with remember=false until verified. Its account sidebar
+      // may still be rendering, just as it can after an interactive sign-in.
       // This observes the existing DOM only; it never reloads or submits authentication.
-      const handleDeadline = Date.now() + (active.remember ? 3000 : 0);
+      const handleDeadline = Date.now() + (active.remember || active.background ? 3000 : 0);
       while (true) {
         const handle: unknown = await win.webContents.executeJavaScriptInIsolatedWorld(1, [{code: RSI_HANDLE_PROBE}]).catch(() => null);
         checkWindow();
@@ -676,14 +695,16 @@ export class RsiLogin {
   private async finishClose(accountId: string, state: RsiSession): Promise<SessionSaveResult> {
     this.windows.get(accountId)?.webContents.stop();
     let result: SessionSaveResult = state.remember ? state.saveIssue ?? 'missing-auth' : 'not-requested';
+    let saveFailed = false;
     if (state.remember && state.verified) {
       try {
         result = !this.canRemember(accountId, state.verified.identity) ? 'profile-mismatch'
           : await this.vault.save(accountId, state.verified.cookies) ? 'saved' : 'missing-auth';
         state.failure = null;
       }
-      catch { state.failure = 'Sitzung konnte beim Schließen nicht sicher gespeichert werden. Keine Klartext-Ersatzspeicherung.'; }
+      catch { saveFailed = true; state.failure = 'Sitzung konnte beim Schließen nicht sicher gespeichert werden. Keine Klartext-Ersatzspeicherung.'; }
     }
+    if (state.remember || !state.background) this.history?.record(saveFailed ? 'save-failed' : `save-${result}`);
     const failure = state.failure;
     this.windows.get(accountId)?.destroy();
     await state.session.clearStorageData(); await state.session.clearCache();
@@ -694,6 +715,7 @@ export class RsiLogin {
   }
   async remove(accountId: string) {
     await this.close(accountId, true); await this.vault.remove(accountId);
+    this.history?.record('session-removed');
     this.statuses.set(accountId, { state: 'closed', message: 'Gespeicherte Sitzung gelöscht. Neue RSI-Anmeldung erforderlich.' });
   }
   async shutdown() {

@@ -6,6 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { BackgroundRestoreError, RsiLogin, RSI_CONNECTION_PROBE } from '../src/importers/rsi';
 import { RSI_HANDLE_PROBE, RSI_PAGE_PROBE } from '../src/importers/rsi-page';
 import { SessionVault, type StoredCookie } from '../src/security/session-vault';
+import { BackgroundInventory } from '../src/main/background-inventory';
+import { LastSeenStore } from '../src/storage/last-seen';
+import type { Account } from '../src/domain/model';
 
 const root = path.resolve(process.argv.find(x => x.startsWith('--test-root='))!.slice(12));
 const data = path.resolve(process.argv.find(x => x.startsWith('--data-dir='))!.slice(11));
@@ -139,6 +142,73 @@ app.whenReady().then(async () => {
     const vault = new SessionVault(vaultDirectory, migrating, path.join(data, 'synthetic-key'));
     const savedId = randomUUID(); await vault.save(savedId, [cookie()]);
     const capsule = path.join(vaultDirectory, savedId + '.session.enc');
+    await check('FULL_QUIT_WAITS_FOR_CONFIRMED_INTERACTIVE_SAVE_AND_RESTART', async () => {
+      const id = randomUUID(), encryptionGate = gate(), account: Account = { id, name: 'Synthetic', mode: 'real',
+        reference: null, identityKind: null, identityStatus: 'unbound', lastComplete: null };
+      const cache = new LastSeenStore(path.join(data, 'quick-quit-view'));
+      const gatedVault = new SessionVault(path.join(data, 'quick-quit-vault'), { ...migrating,
+        encryptStringAsync: async plain => { encryptionGate.entered = true; await encryptionGate.promise; return encryption.encryptStringAsync(plain); } }, path.join(data, 'synthetic-key'));
+      const login = new RsiLogin(gatedVault, undefined, undefined, (_, identity) => cache.canRemember(account, identity));
+      const coordinator = new BackgroundInventory(cache, () => account, key => login.resume(key, parent), key => login.close(key));
+      const controller = new AbortController();
+      const reading = login.connect(id, parent, true, {hideHangar: true, signal: controller.signal});
+      try {
+        await until(() => native.created[0]?.win.webContents.getURL() === loginUrl, 'LOGIN_NOT_VISIBLE');
+        const { win } = native.created[0]!;
+        await win.webContents.session.cookies.set({url: loginUrl, name: cookie().name, value: cookie().value, secure:true, path:'/'});
+        win.webContents.getURL = () => 'https://robertsspaceindustries.com/';
+        coordinator.observe(id, await reading);
+        const closing = login.close(id);
+        await until(() => encryptionGate.entered, 'CONFIRMED_SESSION_SAVE_NOT_STARTED');
+        controller.abort();
+        let completed = false;
+        const quitting = Promise.all([coordinator.shutdown(), login.shutdown()]).then(([, ok]) => {completed = true; return ok;});
+        await wait(50); assert.equal(completed, false);
+        encryptionGate.release();
+        assert.equal(await closing, 'saved'); assert.equal(await quitting, true);
+        assert.equal((await gatedVault.load(id, false)).some(c => c.value === cookie().value), true);
+        requests.length = 0;
+        const restarted = new RsiLogin(gatedVault, undefined, undefined, (_, identity) => cache.canRemember(account, identity));
+        const refreshed = new BackgroundInventory(new LastSeenStore(cache.directory), () => account,
+          key => restarted.resume(key, parent), key => restarted.close(key));
+        await refreshed.refresh(id);
+        assert.equal(refreshed.snapshot(id).restoredFromSavedSession, true); assert.deepEqual(requests, [hangar]);
+        await Promise.all([refreshed.shutdown(), restarted.shutdown()]);
+      } finally { encryptionGate.release(); controller.abort(); await login.shutdown(); }
+    });
+    await check('PARALLEL_CANCEL_AND_SHUTDOWN_PRESERVE_EXISTING_CAPSULE', async () => {
+      const before = fs.readFileSync(capsule), hold = gate(), login = value(vault);
+      const account: Account = {id:savedId, name:'Synthetic', mode:'real', reference:'SYNTHETIC_OWNER', identityKind:'rsi-handle', identityStatus:'manual-confirmed', lastComplete:null};
+      const coordinator = new BackgroundInventory(new LastSeenStore(path.join(data, 'quit-during-restore-view')), () => account,
+        id => login.resume(id, parent), id => login.close(id));
+      const probe = login.probe.bind(login);
+      login.probe = async id => { hold.entered = true; await hold.promise; return probe(id); };
+      const reading = coordinator.refresh(savedId);
+      try {
+        await until(() => hold.entered, 'HIDDEN_PROBE_NOT_ENTERED');
+        const closing = Promise.all([coordinator.cancel(savedId), coordinator.shutdown(), login.shutdown()]);
+        hold.release(); await reading;
+        assert.equal((await closing)[2], true);
+        assert.equal(coordinator.snapshot(savedId).restoredFromSavedSession, false);
+        assert.deepEqual(fs.readFileSync(capsule), before);
+        assert.deepEqual(requests, [hangar]); noPresentation();
+      } finally { hold.release(); await reading; }
+    });
+    await check('BOUND_PROFILE_STARTUP_ACCEPTS_DELAYED_HANDLE_WITHOUT_SIGN_IN', async () => {
+      const profile: Account = { id: savedId, name: 'Synthetic', mode: 'real', reference: 'SYNTHETIC_OWNER',
+        identityKind: 'rsi-handle', identityStatus: 'manual-confirmed', lastComplete: null };
+      const login = value(vault);
+      const coordinator = new BackgroundInventory(new LastSeenStore(path.join(data, 'startup-view')), () => profile,
+        id => login.resume(id, parent), id => login.close(id));
+      scenario = 'async-delayed-handle';
+      await coordinator.refresh(savedId);
+      const snapshot = coordinator.snapshot(savedId);
+      assert.equal(snapshot.status, 'connected', 'Delayed handle prevented automatic reconnection');
+      assert.equal(snapshot.restoredFromSavedSession, true);
+      assert.equal(snapshot.view?.document.account.reference, profile.reference);
+      assert.deepEqual(requests, [hangar]);
+      noPresentation();
+    });
     await check('HIDDEN_SUCCESS_ROTATES_ENCRYPTED_CAPSULE', async () => {
       rotate = true;
       const login = value(vault), task = login.resume(savedId, parent);

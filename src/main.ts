@@ -11,8 +11,12 @@ import { RsiLogin, type SessionSaveResult } from './importers/rsi';
 import { readConcierge } from './importers/rsi-concierge';
 import type { ObservedConciergeRank } from './domain/concierge';
 import { requestHello } from './main/windows-hello';
+import { SessionReports, reserveMailAttempt } from './diagnostics/session-report';
+import { sendSessionMail } from './main/report-mail';
+import { connectionLines } from './diagnostics/technical-report';
 import { readWithPledgeConsent } from './main/pledge-consent';
 import { ConnectionDiagnostics } from './diagnostics/connection';
+import { SessionHistory } from './diagnostics/session-history';
 import { commandSchema } from './main/commands';
 import { runtimePaths } from './main/paths';
 import { DesktopLifecycle } from './main/desktop-lifecycle';
@@ -130,10 +134,12 @@ async function stopProfile(id: string) {
   await task?.done;
 }
 const vault = new SessionVault(paths.vault, safeStorage, paths.session);
+const sessionHistory = new SessionHistory(path.join(paths.crashes, 'Sitzung'), APP_VERSION);
 let poundHistory: ReturnType<typeof publicPoundHistoryReader> | undefined;
-const login = new RsiLogin(vault, new ConnectionDiagnostics(path.join(paths.crashes, 'Verbindung'), APP_VERSION),
+const connectionDiagnostics = new ConnectionDiagnostics(path.join(paths.crashes, 'Verbindung'), APP_VERSION);
+const login = new RsiLogin(vault, connectionDiagnostics,
   path.join(__dirname, 'app.ico'), (id, identity) => lastSeen.canRemember(store.account(id), identity),
-  undefined, undefined, () => (poundHistory ??= publicPoundHistoryReader())());
+  undefined, undefined, () => (poundHistory ??= publicPoundHistoryReader())(), sessionHistory);
 // Read-only capsule load: a tooltip never saves, refreshes, or opens authentication.
 const upgradeHistory = new UpgradeHistoryReader(id => vault.load(id, false));
 const pending = new Map<string, { accountId: string; candidate: ImportCandidate; expires: number }>();
@@ -148,14 +154,18 @@ function stage(accountId: string, candidate: ImportCandidate): Preview {
 }
 async function start() {
   if (!single) return;
+  sessionHistory.record('app-start');
   desktop!.initialize();
   // Protect the actual Local State directory before any window; inventory remains usable if protection fails.
-  await vault.prepare().catch(() => {});
+  await vault.prepare().then(() => sessionHistory.record('vault-ready'), () => sessionHistory.record('vault-unavailable'));
   store = await InventoryStore.open(path.join(dataDir, 'inventory.sqlite'), fs.readFileSync(path.join(__dirname, 'sql-wasm.wasm')));
   const publicReader = publicMarketReader();
   const readReleases = publicClient(1024 * 1024);
   const releases = new ReleaseUpdates(APP_VERSION, signal => readReleases(RELEASES_API_URL, signal, false));
   let updatePromptOpen = false;
+  const sessionReports = new SessionReports(APP_VERSION, () => sessionHistory.entries(),
+    text => sendSessionMail(paths.crashes, text),
+    now => reserveMailAttempt(paths.crashes, now), () => connectionLines(connectionDiagnostics));
   void releases.check();
   app.once('before-quit', () => releases.close());
   const marketDirectory = path.join(dataDir, 'Marktdaten');
@@ -201,6 +211,8 @@ async function start() {
       if (shuttingDown) throw new UserError('Programm wird beendet.');
       let data: unknown;
       switch (cmd.action) {
+        case 'sessionReport.preview': data = sessionReports.preview(); break;
+        case 'sessionReport.send': data = await sessionReports.send(cmd.id, cmd.pin); break;
         case 'fleetyards.preview':{
           if(selectedAccountId!==cmd.accountId)throw new UserError('Exportprofil ist nicht mehr ausgewählt.');
           data=fleetYards.preview(store.inventory(cmd.accountId),background.snapshot(cmd.accountId).view??null,market.snapshot().catalogue?.ships??[],market.packageShares(cmd.accountId));break;
@@ -586,6 +598,7 @@ app.on('before-quit', event => {
   if (!single || shutdownComplete) return;
   event.preventDefault();
   if (shuttingDown) return;
+  sessionHistory.record('quit-start');
   shuttingDown = true; cancelConciergeReads(); pending.clear();reports.clear();fleetYards.clear();closeReportWindows();
   inventoryRefresh?.close();
   market?.close();
@@ -595,7 +608,8 @@ app.on('before-quit', event => {
   for (const task of interactive.values()) task.controller.abort();
   const finishing = [...interactive.values()].map(task => task.done).concat([...revokingSessions.values()]);
   void Promise.all([background?.shutdown(), login.shutdown(), Promise.allSettled(finishing), upgradeHistory.shutdown()]).then(([, ok]) => {
+    sessionHistory.record(ok ? 'quit-complete' : 'quit-failed');
     if (!ok) dialog.showErrorBox(APP_NAME, 'Mindestens eine Sitzung konnte nicht sicher gespeichert werden. Es gab keine Klartext-Ersatzspeicherung. Eine erneute RSI-Anmeldung kann erforderlich sein.');
-  }).finally(() => { shutdownComplete = true; app.quit(); });
+  }, () => sessionHistory.record('quit-failed')).finally(() => { shutdownComplete = true; app.quit(); });
 });
 app.on('will-quit', () => { try { store?.close(); } finally { desktop?.destroy(); } });

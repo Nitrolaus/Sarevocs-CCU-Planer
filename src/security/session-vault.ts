@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { UserError } from '../domain/model';
 import { protectSessionDirectory } from './directory';
+import type { SessionHistorySink } from '../diagnostics/session-history';
 import { cookieSchema, officialCookie, hasAuthenticationCookie, type StoredCookie } from './rsi-cookies';
 export { officialCookie, type StoredCookie } from './rsi-cookies';
 const accountIdSchema = z.uuid();
@@ -58,19 +59,29 @@ export class SessionVault {
     }
     return true;
   }
-  async load(accountId: string, persistReEncryption = true): Promise<StoredCookie[]> {
-    this.file(accountId); await this.ready();
+  async load(accountId: string, persistReEncryption = true, history?: SessionHistorySink): Promise<StoredCookie[]> {
+    this.file(accountId);
+    try { await this.ready(); }
+    catch (error) { history?.record('vault-unavailable'); throw error; }
     try {
-      const record = await this.read(accountId);
-      if (!record) return [];
-      if (record.shouldReEncrypt && persistReEncryption) await this.save(accountId, record.cookies);
+      const record = await this.read(accountId, history);
+      if (!record) { history?.record('load-missing'); return []; }
+      history?.record(hasAuthenticationCookie(record.cookies) ? 'load-ready' : 'load-no-auth');
+      if (record.shouldReEncrypt && persistReEncryption) {
+        try { await this.save(accountId, record.cookies); }
+        catch (error) { history?.record('load-key-renewal-failed'); throw error; }
+      }
       return record.cookies;
     } catch { throw new UserError('Gespeicherte Sitzung nicht lesbar oder nicht diesem Profil/Windows-Benutzer zugeordnet. Sitzung gezielt löschen und erneut bei RSI anmelden.'); }
   }
-  private async read(accountId: string) {
-      const file = this.file(accountId);
-      if (!fs.existsSync(file)) return null;
-      if (fs.lstatSync(file).isSymbolicLink()) throw new Error('Invalid file');
+  private async read(accountId: string, history?: SessionHistorySink) {
+    const file = this.file(accountId);
+    let stage: 'load-unreadable' | 'load-decrypt-failed' | 'load-invalid' = 'load-unreadable';
+    try {
+      let entry: fs.Stats;
+      try { entry = fs.lstatSync(file); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+      if (!entry.isFile()) throw new Error('Invalid file');
       const fd = fs.openSync(file, 'r'); let encrypted: Buffer;
       try {
         const size = fs.fstatSync(fd).size;
@@ -78,11 +89,14 @@ export class SessionVault {
         encrypted = Buffer.alloc(size);
         if (fs.readSync(fd, encrypted, 0, size, 0) !== size || fs.fstatSync(fd).size !== size) throw new Error('Changed file');
       } finally { fs.closeSync(fd); }
+      stage = 'load-decrypt-failed';
       const decrypted = await this.encryption.decryptStringAsync(encrypted);
+      stage = 'load-invalid';
       const capsule = capsuleSchema.parse(JSON.parse(decrypted.result));
       if (capsule.accountId !== accountId) throw new Error('Wrong account');
       const cookies = capsule.cookies.filter(officialCookie);
       return { cookies, shouldReEncrypt: decrypted.shouldReEncrypt };
+    } catch (error) { history?.record(stage); throw error; }
   }
   async remove(accountId: string) {
     const file = this.file(accountId);

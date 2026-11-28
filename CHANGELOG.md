@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.3.137 · Alpha
+
+Beim Wiederverbinden wartet der Planer jetzt auch dann auf den RSI-Kontonamen, wenn die Hangarliste zuerst erscheint. Die Sitzung wird erst nach der Profilprüfung übernommen. Bei Anmeldeproblemen öffnet „Bugreport senden“ neben „Anmelden“ den vollständigen Bericht. Auf Wunsch lässt er sich nach Eingabe der Support-PIN in einer E-Mail senden. Das MSI erkennt die veröffentlichte Version 0.3.136 als Vorgänger.
+
 ## 0.3.136 · Alpha
 
 Zwei Fehler bei der Speicherung der RSI-Sitzung behoben: identische, mehrfach angezeigte Kontonamen werden als eine Identität erkannt. Bei verzögertem Seitenaufbau wartet der Planer bei gewünschter Sitzungsspeicherung kurz auf den Kontonamen. Unterschiedliche Identitäten und geänderte Anmeldecookies bleiben ausgeschlossen. Verschlüsselung und Kontoschutz bleiben erhalten.
