@@ -75,6 +75,8 @@ int wmain(int argc,wchar_t** argv) {
               "previous release selects its exact 134 ownership manifest");
         check(installedFiles({previousProducts[9],L"0.3.135",L""}).data()==std::span<const KnownFile>(msi135).data(),
               "previous release selects its exact 135 ownership manifest");
+        check(installedFiles({previousProducts[11],L"0.3.137",L""}).data()==std::span<const KnownFile>(msi137).data(),
+              "137 upgrade selects its exact ownership manifest");
         check(previousUsesCurrentMarker(previousProducts[10]) && !previousUsesCurrentMarker(previousProducts[2]),
               "session diagnostics upgrade distinguishes current and legacy markers");
         check(installedFiles({previousProducts[10],L"0.3.136",L""}).data()==std::span<const KnownFile>(msi136).data(),

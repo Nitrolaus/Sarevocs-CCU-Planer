@@ -6,7 +6,7 @@ import { runtimeVersions } from './technical-report';
 
 export const reportRecipient = 'ccubot@pm.me';
 export const reportSubject = 'CCU-Planer - Bugreport';
-export type Delivery = 'submitted' | 'cancelled' | 'unavailable' | 'failed';
+export type Delivery = 'activation' | 'throttled' | 'submitted' | 'cancelled' | 'unavailable' | 'failed';
 type ReportStatus = Delivery | 'invalid-pin' | 'expired' | 'limited' | 'busy';
 const tenMinutes = 10 * 60_000;
 

@@ -7,10 +7,12 @@ type Preview = ReturnType<SessionReports['preview']>;
 type SendStatus = Awaited<ReturnType<SessionReports['send']>>['status'];
 
 const messages: Record<SendStatus, string> = {
-  submitted: 'Dein E-Mail-Programm hat den Bericht zum Versand angenommen.',
+  submitted: 'FormSubmit hat den Bugreport zum Versand an ccubot@pm.me angenommen.',
+  activation: 'Die Supportadresse wartet auf Freischaltung durch den Empfänger.',
+  throttled: 'FormSubmit begrenzt gerade die Anzahl der Nachrichten. Versuche es später erneut.',
   cancelled: 'Der Versand wurde abgebrochen.',
-  unavailable: 'Windows konnte kein eingerichtetes E-Mail-Programm öffnen. Du kannst den Bericht für eine eigene E-Mail kopieren.',
-  failed: 'Der Bericht konnte nicht an dein E-Mail-Programm übergeben werden.',
+  unavailable: 'Der Versand ist gerade nicht verfügbar. Du kannst den Bericht kopieren.',
+  failed: 'Es liegt keine Versandbestätigung vor. Du kannst den Bericht kopieren.',
   'invalid-pin': 'Die PIN stimmt nicht. Bitte gib die vier Ziffern erneut ein.',
   limited: 'Bitte warte zehn Minuten, bevor du den Versand erneut versuchst.',
   expired: 'Diese Vorschau ist abgelaufen. Öffne den Bericht erneut.',
@@ -108,15 +110,15 @@ function SessionReportDialog({ onClose }: { onClose: () => void }) {
             <input ref={pinInput} id="session-report-pin" type="password" inputMode="numeric" pattern="[0-9]{4}"
               autoComplete="off" maxLength={4} placeholder={t('4 Ziffern')} disabled={busy || !canTry}
               value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, ''))} /></label></div>
-        <p className="session-report-hint">{t('Der angezeigte Text steht in der E-Mail und in Bugreport.txt. Der Empfänger sieht deine Absenderadresse.')}</p>
+        <p className="session-report-hint">{t('Beim Senden erhält FormSubmit diesen Text für eine E-Mail mit Bugreport.txt an ccubot@pm.me. FormSubmit speichert den Text 30 Tage.')}</p>
       </> : <p role="status">{t(loadFailed ? 'Die Vorschau konnte nicht geladen werden. Öffne den Bericht erneut.' : 'Bericht wird geladen …')}</p>}
       {status && <p role="status" className="session-report-feedback">{t(messages[status])}</p>}
       {copyMessage && <p role="status" className="session-report-feedback">{t(copyMessage)}</p>}
       <footer><button type="button" disabled={busy} onClick={close}>{t('Schließen')}</button>
-        {status === 'unavailable' || status === 'failed'
+        {status === 'unavailable' || status === 'failed' || status === 'throttled' || status === 'activation'
           ? <button type="button" onClick={copyReport}>{t('Bericht kopieren')}</button>
           : canTry && <button className="primary" type="submit" disabled={!preview || busy || pin.length !== 4}>
-            {t(busy ? 'Wird übergeben …' : 'Bugreport senden')}</button>}
+            {t(busy ? 'Wird gesendet …' : 'Bugreport senden')}</button>}
       </footer>
     </form></dialog>;
 }

@@ -33,5 +33,4 @@ export function buildWindowsHelpers() {
   }
   compile('hello-consent', ['runtimeobject.lib', 'user32.lib', 'ole32.lib', 'oleaut32.lib']);
   compile('session-acl', ['advapi32.lib']);
-  compile('report-mail', [], ['/utf-8']);
 }

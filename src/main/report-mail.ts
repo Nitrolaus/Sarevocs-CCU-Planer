@@ -1,39 +1,31 @@
-import { app } from 'electron';
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { Delivery } from '../diagnostics/session-report';
-import { protectSessionDirectory } from '../security/directory';
+import { formEndpoint, reportForm, reportPage } from '../diagnostics/report-form';
 
-declare const CCU_REPORT_MAIL_SHA256: string;
-export async function sendSessionMail(directory: string, text: string): Promise<Delivery> {
-  if (process.platform !== 'win32' || typeof CCU_REPORT_MAIL_SHA256 !== 'string') return 'unavailable';
-  const file = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked/build/report-mail.exe')
-    : path.join(__dirname, 'report-mail.exe');
-  let working: string | undefined;
+export async function sendSessionMail(text: string, deliver: typeof fetch = fetch): Promise<Delivery> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.size > 2*1024*1024 ||
-        createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== CCU_REPORT_MAIL_SHA256) return 'unavailable';
-    const body = Buffer.from(text, 'utf8');
-    if (!body.length || body.length > 32768) return 'failed';
-    working = fs.mkdtempSync(path.join(directory, 'Mailversand-'));
-    await protectSessionDirectory(working);
-    return await new Promise<Delivery>(resolve => {
-      const child = spawn(file, [], { cwd:working, stdio:['pipe','ignore','ignore'], windowsHide:true, timeout:120_000 });
-      child.once('error', () => resolve('unavailable'));
-      child.once('close', code => resolve(code === 0 ? 'submitted' : code === 10 ? 'cancelled' : code === 11 ? 'unavailable' : 'failed'));
-      child.stdin.on('error', () => { /* The child's close event reports transport or input failure. */ });
-      child.stdin.end(body);
+    const { bytes, contentType } = await reportForm(text);
+    const response = await deliver(formEndpoint, {
+      method: 'POST', redirect: 'manual', credentials: 'omit',
+      headers: { 'content-type': contentType, accept: 'text/html' },
+      body: bytes, signal: AbortSignal.timeout(30_000),
     });
-  } catch { return 'unavailable'; }
-  finally {
-    if (working) {
-      try {
-        if (fs.lstatSync(working).isDirectory()) fs.unlinkSync(path.join(working, 'Bugreport.txt'));
-      } catch { /* The sender normally removes the temporary file itself. */ }
-      try { fs.rmdirSync(working); } catch { /* Only remove our empty working directory. */ }
+    if (response.status === 429) return 'throttled';
+    if (response.status !== 200 || !response.body) return 'failed';
+    reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      length += chunk.value.byteLength;
+      if (length > 256 * 1024) return 'failed';
+      chunks.push(chunk.value);
     }
-  }
+    const html = Buffer.concat(chunks).toString('utf8');
+    const heading = /<h[1-4]\b[^>]*>([\s\S]*?)<\/h[1-4]>/i.exec(html)?.[1] ?? '';
+    const plain = (value: string) => value.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    return reportPage(plain(heading), plain(html));
+  } catch { return 'failed'; }
+  finally { await reader?.cancel().catch(() => {}); }
 }

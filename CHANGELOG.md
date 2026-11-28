@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.3.138 · Alpha
+
+Bei Sitzungsproblemen kannst du den angezeigten Bugreport nach Eingabe der Support-PIN direkt im Planer versenden. Der Versand erfolgt über FormSubmit im dokumentierten Modus ohne CAPTCHA und benötigt kein eingerichtetes Mailprogramm. Der Dialog nennt den Versanddienst und zeigt dessen Rückmeldung.
+
 ## 0.3.137 · Alpha
 
 Beim Wiederverbinden wartet der Planer jetzt auch dann auf den RSI-Kontonamen, wenn die Hangarliste zuerst erscheint. Die Sitzung wird erst nach der Profilprüfung übernommen. Bei Anmeldeproblemen öffnet „Bugreport senden“ neben „Anmelden“ den vollständigen Bericht. Auf Wunsch lässt er sich nach Eingabe der Support-PIN in einer E-Mail senden. Das MSI erkennt die veröffentlichte Version 0.3.136 als Vorgänger.

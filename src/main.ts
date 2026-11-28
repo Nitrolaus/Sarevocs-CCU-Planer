@@ -164,7 +164,7 @@ async function start() {
   const releases = new ReleaseUpdates(APP_VERSION, signal => readReleases(RELEASES_API_URL, signal, false));
   let updatePromptOpen = false;
   const sessionReports = new SessionReports(APP_VERSION, () => sessionHistory.entries(),
-    text => sendSessionMail(paths.crashes, text),
+    text => sendSessionMail(text),
     now => reserveMailAttempt(paths.crashes, now), () => connectionLines(connectionDiagnostics));
   void releases.check();
   app.once('before-quit', () => releases.close());
