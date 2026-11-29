@@ -14,7 +14,7 @@ export function nextPublicRefresh(now: number): number {
   return today > now ? today : berlinAt17(p.year, p.month, p.day + 1);
 }
 export type RefreshClock = { now(): number; arm(callback: () => void, delayMs: number): () => void };
-const systemClock: RefreshClock = { now: () => Date.now(), arm(callback, delay) { const timer = setTimeout(callback, delay); timer.unref?.(); return () => clearTimeout(timer); } };
+export const systemClock: RefreshClock = { now: () => Date.now(), arm(callback, delay) { const timer = setTimeout(callback, delay); timer.unref?.(); return () => clearTimeout(timer); } };
 /** One startup check, then calendar deadlines; no periodic network polling or persistent OS task. */
 export class DailyRefresh {
   private started = false; private closed = false; private cancel: (() => void) | null = null;

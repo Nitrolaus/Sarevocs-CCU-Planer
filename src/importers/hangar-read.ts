@@ -2,7 +2,7 @@ import {UserError,type ImportCandidate} from '../domain/model';import {MAX_FILE_
 import { HANGAR_PAGE_FAILURES, type HangarPageFailure } from '../diagnostics/connection';
 export type HangarReadProgress={pagesRead:number;pledgesRead:number;page:number;attempt:number;waiting:boolean;totalPages:number|null};
 export type HangarRefreshProgress=HangarReadProgress&{phase:'reading'|'finishing'};
-type Reader={accountId:string;initial:unknown;restartAtFirst:boolean;loadPage:(page:number)=>Promise<unknown>;assertActive:()=>void;onProgress?:(value:HangarReadProgress)=>void;sleep?:(ms:number)=>Promise<void>};
+type Reader={accountId:string;initial:unknown;restartAtFirst:boolean;loadPage:(page:number)=>Promise<unknown>;assertActive:()=>void;onProgress?:(value:HangarReadProgress)=>void;sleep?:(ms:number)=>Promise<void>;now?:()=>number};
 type Page={ok:true;handle:string|null;pledges:unknown[];totalPages?:number|null;navigation?:'next'|'last';activePage?:number};
 export class HangarPageError extends UserError {
  constructor(readonly page: number, readonly failure: HangarPageFailure, message: string, readonly httpStatus?: number) { super(message); }
@@ -11,7 +11,7 @@ const unreadable='Eine Hangarseite konnte nicht sicher gelesen werden. Der letzt
 const realSleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 /** Sequential, bounded read. A rejected page never returns a partial success. No account changes. */
 export async function readHangarPages(input:Reader):Promise<{candidate:ImportCandidate;pagesRead:number}>{
- const sleep=input.sleep??realSleep,pledges:unknown[]=[],ids=new Set<string>(),signatures=new Set<string>();let handle:string|null=null,pagesRead=0,sourceBytes=0,normalizedBytes=0;
+ const sleep=input.sleep??realSleep,now=input.now??(()=>performance.now()),pledges:unknown[]=[],ids=new Set<string>(),signatures=new Set<string>();let handle:string|null=null,pagesRead=0,sourceBytes=0,normalizedBytes=0;
  let totalPages:number|null=null,conflictingTotals=false;
  const progress=(page:number,attempt=1,waiting=false)=>input.onProgress?.({page,pagesRead,pledgesRead:pledges.length,attempt,waiting,totalPages});
  const pause=async(ms:number)=>{for(let left=ms;left>0;left-=250){input.assertActive();await sleep(Math.min(left,250));}input.assertActive();};
@@ -51,10 +51,11 @@ export async function readHangarPages(input:Reader):Promise<{candidate:ImportCan
  };
  input.assertActive();const first=validate(input.initial,1).page;
  if(input.restartAtFirst||first.pledges.length>=10||first.navigation==='next'||(first.totalPages??0)>1){
-  let precedingPageHasNext=false;
+  let precedingPageHasNext=false,requestStarted=0;
   for(let page=1;page<=5000;page++){
    let result:unknown;for(let attempt=1;attempt<=3;attempt++){
     input.assertActive();progress(page,attempt);
+    requestStarted=now();
     try { result=await input.loadPage(page); }
     catch { input.assertActive(); throw new HangarPageError(page,'request-failed',unreadable); }
     input.assertActive();
@@ -72,7 +73,7 @@ export async function readHangarPages(input:Reader):Promise<{candidate:ImportCan
    if(!more&&(entries.length<10||navigation==='last'&&(totalPages===page||precedingPageHasNext&&!conflictingTotals)))break;
    if(page===5000)throw new HangarPageError(page,'page-limit','Hangar-Seitengrenze erreicht. Kein unvollständiger Bestand übernommen.');
    precedingPageHasNext=navigation==='next';
-   await pause(150);
+   await pause(Math.max(0,150-(now()-requestStarted)));
   }
  }else{add(first,1);progress(1);}
  input.assertActive();const candidate=parseImport(JSON.stringify({type:'hangarexport',version:2,handle:handle??`rsi-local:${input.accountId}`,pledges}));

@@ -30,3 +30,49 @@ test('failed restore keeps the daily schedule and never invokes an interactive l
   clock.advance('2026-11-16T16:05:00Z'); assert.equal(reads, 2);
   refresh.close();
 });
+
+test('only an explicitly transient failure retries once after five seconds', async () => {
+  const clock = new Clock(), calls: boolean[] = [];
+  const refresh = new InventoryRefresh(async (_id, retried) => {
+    calls.push(!!retried);
+    return {status:'unavailable', retryable:true};
+  }, () => 'profile-a', () => false, clock);
+  refresh.start();
+  await Promise.resolve(); await Promise.resolve();
+  clock.advance('2026-11-16T09:00:04Z');
+  assert.deepEqual(calls, [false]);
+  clock.advance('2026-11-16T09:00:05Z');
+  await Promise.resolve(); await Promise.resolve();
+  assert.deepEqual(calls, [false, true]);
+  clock.advance('2026-11-16T09:05:00Z');
+  assert.equal(calls.length, 2);
+  refresh.close();
+  assert.equal(clock.tasks.size, 0);
+});
+test('auth, storage and unclassified failures do not schedule an automatic retry', async () => {
+  for (const outcome of [{status:'auth-required',retryable:true},{status:'unavailable',retryable:false},{status:'unavailable'}]) {
+    const clock = new Clock(); let calls = 0;
+    const refresh = new InventoryRefresh(async () => { calls++; return outcome; }, () => 'profile-a', () => false, clock);
+    refresh.start();
+    await Promise.resolve(); await Promise.resolve();
+    clock.advance('2026-11-16T09:00:05Z');
+    assert.equal(calls, 1);
+    refresh.close();
+  }
+});
+test('profile change, interactive login and shutdown prevent a pending retry', async () => {
+  for (const action of ['profile','interactive','close']) {
+    const clock = new Clock(); let calls = 0, selected = 'profile-a', interactive = false;
+    const refresh = new InventoryRefresh(async () => { calls++; return {status:'unavailable',retryable:true}; },
+      () => selected, () => interactive, clock);
+    refresh.start();
+    await Promise.resolve(); await Promise.resolve();
+    if (action === 'profile') selected = 'profile-b';
+    if (action === 'interactive') interactive = true;
+    if (action === 'close') refresh.close();
+    clock.advance('2026-11-16T09:00:05Z');
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    refresh.close();
+  }
+});

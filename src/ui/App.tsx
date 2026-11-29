@@ -345,7 +345,7 @@ function App() {
     backgroundEpoch.current++; pendingRef.current = true; setBackgroundPending(true); connectionStatus('connecting'); setError('');
     if (authorize) setMessage('');
     try {
-      const snapshot: BackgroundSnapshot & Partial<Pick<AuthorizationSnapshot, 'sessionSave'>> = authorize
+      const snapshot: BackgroundSnapshot & Partial<Pick<AuthorizationSnapshot, 'sessionSave' | 'readError'>> = authorize
         ? await call<AuthorizationSnapshot>({ action: 'rsi.authorize', accountId: id, remember: keepSession })
         : await call<BackgroundSnapshot>({ action: 'rsi.refresh', accountId: id });
       if (!current(id, epoch)) return false;
@@ -353,6 +353,7 @@ function App() {
       if (snapshot.sessionSave) {
         const notice = {
           saved: 'RSI-Sitzung für den nächsten Programmstart gespeichert.',
+          failed: 'Hangar gelesen. Die Anmeldung konnte nicht sicher gespeichert werden. Fehlerdetails stehen im Bugreport.',
           'not-requested': 'Die neue RSI-Sitzung wurde nicht gespeichert.',
           'missing-handle': 'RSI-Sitzung nicht gespeichert. Der Kontoname war im RSI-Hangar nicht eindeutig lesbar.',
           'profile-mismatch': 'RSI-Sitzung nicht gespeichert. Das RSI-Konto konnte diesem Profil nicht zugeordnet werden.',
@@ -361,6 +362,7 @@ function App() {
         }[snapshot.sessionSave];
         setMessage(t(notice));
       }
+      if (snapshot.readError) setError(snapshot.readError);
       return true;
     } catch (e) {
       if (current(id, epoch)) { backgroundEpoch.current++; connectionStatus(authorize ? 'auth-required' : 'unavailable'); setError(e instanceof Error ? e.message : 'Verbindung konnte nicht aktualisiert werden.'); }

@@ -192,7 +192,15 @@ async function start() {
   selectedAccountId = lastSeen.selected(store.accounts());
   background = new BackgroundInventory(lastSeen, id => store.account(id), id => login.resume(id, win), id => login.close(id),
     candidate => login.purchaseSessionFor(candidate));
-  inventoryRefresh = new InventoryRefresh(id => background.refresh(id), () => shuttingDown ? null : selectedAccountId, sessionBusy);
+  inventoryRefresh = new InventoryRefresh(async (id, retried) => {
+    if (retried) {
+      const current = background.snapshot(id);
+      if (current.status !== 'unavailable' || !current.retryable) return current;
+      sessionHistory.record('restore-retry');
+    }
+    await background.refresh(id);
+    return background.snapshot(id);
+  }, () => shuttingDown ? null : selectedAccountId, sessionBusy);
   desktop!.attachWindow(win);
   win.on('closed', () => { mainWindow = null; });
   win.webContents.session.setPermissionCheckHandler(() => false);
@@ -528,6 +536,7 @@ async function start() {
           if (store.account(cmd.accountId).mode !== 'real') throw new UserError('RSI-Anmeldung nur für ein Echtdaten-Profil öffnen.');
           const task = beginInteractive(cmd.accountId);
           let sessionSave: SessionSaveResult | undefined;
+          let readError: unknown;
           try {
             await prepareInteractive(cmd.accountId, task);
             let rank: ObservedConciergeRank | undefined;
@@ -537,8 +546,14 @@ async function start() {
             });
             ensureInteractive(cmd.accountId, task);
             background.observe(cmd.accountId, candidate, rank);
+          } catch (error) { readError = error;
           } finally { try { sessionSave = await login.close(cmd.accountId); } finally { finishInteractive(cmd.accountId, task); } }
-          data = { ...background.snapshot(cmd.accountId), sessionSave: sessionSave ?? 'not-requested' };
+          if (readError) {
+            if (sessionSave !== 'saved') throw readError;
+            background.readUnavailable(cmd.accountId);
+          }
+          data = { ...background.snapshot(cmd.accountId), sessionSave: sessionSave ?? 'not-requested',
+            ...(readError ? {readError:readError instanceof UserError ? readError.message : 'Hangar konnte nicht vollständig gelesen werden.'} : {}) };
           if (win.isVisible() && !win.isMinimized()) win.focus();
           break;
         }

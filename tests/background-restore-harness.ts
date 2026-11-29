@@ -22,8 +22,9 @@ const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms
 const cookie = (value = 'SYNTHETIC_AUTH_ONLY'): StoredCookie => ({ name: 'Rsi-Token', value, domain: 'robertsspaceindustries.com', path: '/', secure: true, httpOnly: true, hostOnly: true, session: false, expirationDate: Date.now() / 1000 + 3600, sameSite: 'lax' });
 const ready = `<ul class="list-items"><li><input class="js-pledge-id" value="synthetic-ccu"><input class="js-pledge-name" value="SYNTHETIC CCU"><input class="js-upgrade-data" value='{&quot;match_items&quot;:[{&quot;name&quot;:&quot;SYNTHETIC FROM&quot;}],&quot;target_items&quot;:[{&quot;name&quot;:&quot;SYNTHETIC TO&quot;}]}'><div class="items-col">SYNTHETIC ONLY</div></li></ul>`;
 type Scenario = 'ready' | 'redirect' | 'login' | 'consent' | 'challenge' | 'missing-handle' | 'different-handle' | 'rotation-during-probe' | 'duplicate-delayed-handle' | 'async-delayed-handle'
-  | 'delayed-handle' | 'conflicting-delayed-handles' | 'delayed-handle-after-navigation';
-let scenario: Scenario = 'ready', phase = 'INIT', rotate = false;
+  | 'delayed-handle' | 'conflicting-delayed-handles' | 'delayed-handle-after-navigation'
+  | 'verified-rotation' | 'wrong-owner-rotation' | 'unstable-rotation' | 'broken-hangar' | 'network-failed';
+let scenario: Scenario = 'ready', phase = 'INIT', rotate = false, proofRequests = 0;
 const requests: string[] = [], readFlags: boolean[] = [], saves: StoredCookie[][] = [], values: RsiLogin[] = [], results: string[] = [];
 let loadGate: { entered: boolean; release: () => void; promise: Promise<void> } | undefined;
 let loginPageGate: ReturnType<typeof gate> | undefined;
@@ -42,7 +43,7 @@ function outcome<T>(task: Promise<T>) { return task.then(result => ({ result, er
 function failure(error: unknown, code: string) { assert.ok(error instanceof BackgroundRestoreError); assert.equal(error.code, code); }
 function noPresentation() { assert.equal(native.created.every(x => x.show === false && (x.win.isDestroyed() || !x.win.isVisible())), true); assert.equal(native.actions.some(x => ['show', 'focus', 'restore'].includes(x.action)), false); }
 async function check(name: string, run: () => Promise<void>) {
-  phase = name; scenario = 'ready'; rotate = false; waitingForHandle = false; native.created.length = 0; native.actions.length = 0; requests.length = 0; readFlags.length = 0; saves.length = 0;
+  phase = name; scenario = 'ready'; rotate = false; proofRequests = 0; waitingForHandle = false; native.created.length = 0; native.actions.length = 0; requests.length = 0; readFlags.length = 0; saves.length = 0;
   await run(); results.push(name); console.log('PASS: ' + name);
 }
 
@@ -65,18 +66,29 @@ app.whenReady().then(async () => {
       await loginPageGate.promise;
       if (this.isDestroyed()) return;
     }
-    if (url === loginUrl && failLoginPage) {
+    if (url === loginUrl && failLoginPage || url === hangar && scenario === 'network-failed') {
       this.webContents.emit('did-fail-load', {}, -105, 'SYNTHETIC', url, true);
       return;
     }
     let body = url === loginUrl || scenario === 'login' ? '<input type="password">' : scenario === 'consent' ? '<button>Use necessary cookies only</button>' + ready : scenario === 'challenge' ? '<p>SYNTHETIC CHALLENGE</p>' : ready;
     if (scenario !== 'missing-handle' && !scenario.includes('delayed-handle')) body = '<span class="c-account-sidebar__profile-info-handle">' + (scenario === 'different-handle' ? 'SYNTHETIC_OTHER' : 'SYNTHETIC_OWNER') + '</span>' + body;
+    if (scenario === 'broken-hangar') body = '<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_OWNER</span><p>Malformed synthetic inventory</p>';
     const protocol = this.webContents.session.protocol;
     if (protocol.isProtocolHandled('https')) protocol.unhandle('https');
-    protocol.handle('https', request => request.url === url
-      ? new Response('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' + body,
-        {headers:{'content-type':'text/html; charset=utf-8'}})
-      : new Response(null, {status:404}));
+    protocol.handle('https', async request => {
+      const proof = scenario !== 'rotation-during-probe' && /^https:\/\/robertsspaceindustries\.com\/en\/account\/pledges\?page=1&pagesize=10$/.test(request.url);
+      if (request.url !== url && !proof) return new Response(null,{status:404});
+      let responseBody = body;
+      if (proof) {
+        proofRequests++;
+        if (scenario === 'wrong-owner-rotation') responseBody = body.replaceAll('SYNTHETIC_OWNER','SYNTHETIC_OTHER');
+        if (scenario === 'unstable-rotation') await this.webContents.session.cookies.set({
+          url:'https://robertsspaceindustries.com/',name:'Rsi-Token',value:'SYNTHETIC_UNSTABLE_'+proofRequests,secure:true,httpOnly:true,
+        });
+      }
+      return new Response('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; connect-src https://robertsspaceindustries.com; style-src \'unsafe-inline\'">'+responseBody,
+        {headers:{'content-type':'text/html; charset=utf-8'}});
+    });
     await originalLoad.call(this, url);
     const rotateCookie = () => this.webContents.session.cookies.set({ url: 'https://robertsspaceindustries.com/', name: 'Rsi-Token', value: 'SYNTHETIC_ROTATED_ONLY', secure: true, httpOnly: true });
     if (rotate) await rotateCookie();
@@ -97,7 +109,7 @@ app.whenReady().then(async () => {
         return execute(world, scripts);
       };
     }
-    if (scenario === 'rotation-during-probe' || phase === 'PURCHASE_EVIDENCE_REQUIRES_STABLE_AUTH') {
+    if (['rotation-during-probe','verified-rotation','wrong-owner-rotation','unstable-rotation'].includes(scenario) || phase === 'PURCHASE_EVIDENCE_REQUIRES_STABLE_AUTH') {
       const execute = this.webContents.executeJavaScript.bind(this.webContents);
       this.webContents.executeJavaScript = async script => {
         const result = await execute(script);
@@ -142,12 +154,84 @@ app.whenReady().then(async () => {
     const vault = new SessionVault(vaultDirectory, migrating, path.join(data, 'synthetic-key'));
     const savedId = randomUUID(); await vault.save(savedId, [cookie()]);
     const capsule = path.join(vaultDirectory, savedId + '.session.enc');
+    await check('NETWORK_FAILURE_IS_RETRYABLE_WITHOUT_OPENING_SIGN_IN', async () => {
+      scenario = 'network-failed';
+      const result = await outcome(value().resume(randomUUID(),parent));
+      failure(result.error,'unavailable');
+      assert.equal((result.error as BackgroundRestoreError).retryable,true);
+      assert.deepEqual(requests,[hangar]);
+      assert.equal(saves.length,0);
+      noPresentation();
+    });
+    await check('SESSION_SAVE_FAILURE_DOES_NOT_DISCARD_A_VALID_HANGAR', async () => {
+      const failedVault = fakeVault();
+      failedVault.save = async () => {throw Object.assign(new Error('Synthetic storage busy'),{code:'EBUSY'});};
+      assert.ok(await value(failedVault).resume(randomUUID(),parent));
+      const interactive = value(failedVault), id=randomUUID();
+      assert.ok(await interactive.connect(id,parent,true,{hideHangar:true}));
+      assert.equal(await interactive.close(id),'failed');
+      noPresentation();
+    });
+    await check('LOGIN_SAVES_DESPITE_MALFORMED_HANGAR_DATA', async () => {
+      scenario = 'broken-hangar';
+      const id = randomUUID();
+      const independentVault = new SessionVault(path.join(data,'independent-login'),migrating,path.join(data,'synthetic-key'));
+      const login = value(independentVault);
+      await login.open(id,parent,true);
+      const win = native.created.at(-1)!.win;
+      await win.webContents.session.cookies.set({url:loginUrl,name:'Rsi-Token',value:'SYNTHETIC_INDEPENDENT',secure:true,path:'/'});
+      await win.loadURL(hangar);
+      await assert.rejects(login.probe(id));
+      assert.ok((await independentVault.load(id,false)).some(item=>item.value==='SYNTHETIC_INDEPENDENT'));
+      assert.equal(await login.close(id),'saved');
+      assert.ok(proofRequests>=1);
+    });
+    await check('ROTATED_AUTH_REQUIRES_FRESH_SAME_ACCOUNT_RESPONSE', async () => {
+      for (const fixture of ['verified-rotation','wrong-owner-rotation','unstable-rotation'] as const) {
+        scenario = fixture; proofRequests = 0;
+        const prior = saves.length;
+        assert.ok(await value().resume(randomUUID(),parent));
+        if (fixture === 'verified-rotation') {
+          assert.equal(saves.length,prior+1);
+          assert.ok(saves.at(-1)!.some(item=>item.value==='SYNTHETIC_ROTATED_ONLY'));
+          assert.equal(proofRequests,1);
+        } else {
+          assert.equal(saves.length,prior);
+          assert.equal(proofRequests,fixture==='unstable-rotation'?2:1);
+        }
+      }
+    });
+    await check('FAILED_READBACK_PRESERVES_PREVIOUS_ENCRYPTED_SESSION', async () => {
+      const previous = fs.readFileSync(capsule);
+      const events: string[] = [];
+      const broken = new SessionVault(vaultDirectory, { ...migrating,
+        decryptStringAsync: async () => ({result:'SYNTHETIC_CORRUPTED_READBACK',shouldReEncrypt:false}),
+      }, path.join(data, 'synthetic-key'));
+      await assert.rejects(broken.save(savedId, [cookie('SYNTHETIC_REPLACEMENT')], {
+        record: event => { events.push(event); return true; },
+      }));
+      assert.deepEqual(fs.readFileSync(capsule), previous);
+      assert.ok(events.includes('save-readback-failed'));
+      assert.ok(!fs.readdirSync(vaultDirectory).some(name => name.endsWith('.session.pending')));
+    });
+    await check('CANCELLED_WRITE_GUARD_PRESERVES_PREVIOUS_ENCRYPTED_SESSION', async () => {
+      const previous = fs.readFileSync(capsule);
+      let checks = 0;
+      await assert.rejects(vault.save(savedId, [cookie('SYNTHETIC_CANCELLED')], undefined, () => {
+        if (++checks >= 2) throw Error('Synthetic cancellation before commit');
+      }));
+      assert.deepEqual(fs.readFileSync(capsule), previous);
+    });
     await check('FULL_QUIT_WAITS_FOR_CONFIRMED_INTERACTIVE_SAVE_AND_RESTART', async () => {
       const id = randomUUID(), encryptionGate = gate(), account: Account = { id, name: 'Synthetic', mode: 'real',
         reference: null, identityKind: null, identityStatus: 'unbound', lastComplete: null };
       const cache = new LastSeenStore(path.join(data, 'quick-quit-view'));
+      let encryptionCalls = 0;
       const gatedVault = new SessionVault(path.join(data, 'quick-quit-vault'), { ...migrating,
-        encryptStringAsync: async plain => { encryptionGate.entered = true; await encryptionGate.promise; return encryption.encryptStringAsync(plain); } }, path.join(data, 'synthetic-key'));
+        encryptStringAsync: async plain => {
+          if (++encryptionCalls === 1) throw new Error('Synthetic early checkpoint failure');
+          encryptionGate.entered = true; await encryptionGate.promise; return encryption.encryptStringAsync(plain);
+        } }, path.join(data, 'synthetic-key'));
       const login = new RsiLogin(gatedVault, undefined, undefined, (_, identity) => cache.canRemember(account, identity));
       const coordinator = new BackgroundInventory(cache, () => account, key => login.resume(key, parent), key => login.close(key));
       const controller = new AbortController();
@@ -315,12 +399,15 @@ app.whenReady().then(async () => {
     });
     await check('CANCEL_DURING_LAST_COOKIE_AWAIT_NEVER_RETURNS_CANDIDATE', async () => {
       for (const withSignal of [true, false]) {
+        const savedBefore = saves.length;
         const login = value(), id = randomUUID(), controller = new AbortController(); cookieReadGate = gate();
         probeFinished = false;
         const probe = login.probe.bind(login);
         login.probe = async id => { const candidate = await probe(id); probeFinished = true; return candidate; };
         const task = outcome(login.connect(id, parent, true, { hideHangar: true, ...(withSignal ? { signal: controller.signal } : {}) }));
         await until(() => !!cookieReadGate?.entered, 'LAST_COOKIE_GATE_MISSING');
+        const savedCheckpoint = saves.length;
+        assert.equal(savedCheckpoint, savedBefore + 1, 'The confirmed login must already be saved independently of hangar acceptance');
         assert.equal(login.status(id).state, 'page-ready', 'The actual structured probe must finish before the held final cookie read');
         let closing: ReturnType<RsiLogin['close']> | undefined;
         if (withSignal) controller.abort(); else closing = login.close(id);
@@ -328,7 +415,7 @@ app.whenReady().then(async () => {
         const result = await task; await closing;
         assert.equal(result.result, undefined); assert.match(result.error?.message ?? '', /Verbindung beendet/);
         assert.equal(native.created.at(-1)!.win.isDestroyed(), true);
-        assert.equal(saves.length, 0, 'A cancelled connection must not save an unaccepted session');
+        assert.equal(saves.length, savedCheckpoint, 'Cancellation must not perform a later credential write');
         cookieReadGate = undefined;
       }
       noPresentation();

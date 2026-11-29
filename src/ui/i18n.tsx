@@ -507,6 +507,7 @@ Object.assign(english, {
   'RSI-Pledge-Summe derzeit nicht verfügbar.': 'The RSI pledge total is currently unavailable.',
   'Eine gültige gespeicherte RSI-Sitzung ist erforderlich.': 'A valid saved RSI session is required.',
   'RSI-Sitzung für den nächsten Programmstart gespeichert.': 'RSI session saved for the next time the planner starts.',
+  'Hangar gelesen. Die Anmeldung konnte nicht sicher gespeichert werden. Fehlerdetails stehen im Bugreport.': 'Hangar loaded. Your sign-in could not be saved securely. Error details are available in the bug report.',
   'Die neue RSI-Sitzung wurde nicht gespeichert.': 'The new RSI session was not saved.',
   'RSI-Sitzung nicht gespeichert. Der Kontoname war im RSI-Hangar nicht eindeutig lesbar.': 'RSI session not saved. The account handle could not be verified in the RSI hangar.',
   'RSI-Sitzung nicht gespeichert. Das RSI-Konto konnte diesem Profil nicht zugeordnet werden.': 'RSI session not saved. The RSI account could not be matched to this profile.',

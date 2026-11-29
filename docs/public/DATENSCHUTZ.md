@@ -1,5 +1,7 @@
 # Lokale Daten und Schutzgrenzen
 
+Anmeldung und Hangardaten werden getrennt verarbeitet. Bei aktivierter Sitzungsspeicherung kann eine bestätigte Anmeldung bereits vor dem vollständigen Hangarabruf verschlüsselt gespeichert werden. Fehler beim Hangarlesen erhalten den letzten gültigen Bestand. Fehler beim Speichern der Anmeldung werden getrennt von einem erfolgreich gelesenen Hangar gemeldet.
+
 Über „Bugreport senden“ neben der RSI-Anmeldung kannst du den vollständigen Bericht ansehen. Er zeigt die Programm-, Windows- und Laufzeitversionen und einen gemeinsamen Verlauf in UTC. Er umfasst bis zu 64 Sitzungsereignisse sowie 48 Verbindungsereignisse der letzten 14 Tage für die Planerprofile dieses Windows-Benutzers. Beispiele sind Fehler beim Entschlüsseln, Zeitüberschreitungen, HTTP-Fehlercodes oder eine Unterbrechung beim Hangarlesen.
 
 Nach der Vorschau und Eingabe der Support-PIN sendet „Bugreport senden“ den angezeigten Text über eine verschlüsselte Verbindung an FormSubmit. Der Dienst verschickt ihn als eine E-Mail mit Bugreport.txt an ccubot@pm.me. Der Planer sendet weder eine Absenderadresse noch die PIN, RSI-Cookies, Profilnamen oder Hangarinhalte. Beim Verbindungsaufbau sieht der Dienst deine IP-Adresse. FormSubmit gibt für Einsendungen eine Aufbewahrung von 30 Tagen an. Der Versand erfolgt im Hintergrund im dokumentierten Modus ohne CAPTCHA. Zwischen zwei Versandversuchen liegen mindestens zehn Minuten. [Angaben von FormSubmit](https://formsubmit.co/help)

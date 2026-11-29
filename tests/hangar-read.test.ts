@@ -5,7 +5,7 @@ const page=(start:number,count=10,handle:string|null='SYNTHETIC')=>({ok:true as 
 const accountId='11111111-1111-4111-8111-111111111111';
 test('5000 pledges read sequentially through 501 pages, even beyond a simulated minute, without a partial success claim',async()=>{
  let elapsed=0,inFlight=0,maxInFlight=0;const calls:number[]=[],progress:number[]=[];
- const result=await readHangarPages({accountId,initial:page(1),restartAtFirst:false,assertActive:()=>{},sleep:async ms=>{elapsed+=ms;},loadPage:async n=>{inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);calls.push(n);await Promise.resolve();inFlight--;return n<=500?page((n-1)*10+1):page(1,0);},onProgress:p=>progress.push(p.pledgesRead)});
+ const result=await readHangarPages({accountId,initial:page(1),restartAtFirst:false,assertActive:()=>{},now:()=>elapsed,sleep:async ms=>{elapsed+=ms;},loadPage:async n=>{inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);calls.push(n);await Promise.resolve();inFlight--;return n<=500?page((n-1)*10+1):page(1,0);},onProgress:p=>progress.push(p.pledgesRead)});
  assert.equal(result.candidate.document.pledges.length,5000);assert.equal(result.pagesRead,501);assert.equal(new Set(result.candidate.document.pledges.map(p=>p.pledgeId)).size,5000);assert.equal(maxInFlight,1);assert.ok(elapsed>60000);assert.equal(progress.at(-1),5000);assert.equal(result.candidate.completeness,'partial');assert.equal(result.candidate.document.scope.exportComplete,false);
 });
 test('240 pages with a full final page continue beyond one minute and only retry the slow page', async () => {
@@ -16,6 +16,7 @@ test('240 pages with a full final page continue beyond one minute and only retry
   const result = await readHangarPages({
     accountId, initial: page(1), restartAtFirst: false, assertActive: () => {},
     sleep: async milliseconds => { elapsed += milliseconds; },
+    now: () => elapsed,
     loadPage: async number => {
       elapsed += 550;
       requested.push(number);
@@ -42,7 +43,7 @@ test('240 pages with a full final page continue beyond one minute and only retry
   assert.deepEqual(result.candidate.hangarRead, { kind: 'reached-end', pagesRead: lastPage, pledgesRead: lastPage * 10 });
 });
 test('Only explicitly transient failures retry the same page with bounded backoff',async()=>{
- const calls:number[]=[],waits:number[]=[];let failures=0;const result=await readHangarPages({accountId,initial:page(1),restartAtFirst:false,assertActive:()=>{},sleep:async ms=>{waits.push(ms);},loadPage:async n=>{calls.push(n);if(n===2&&failures++<2)return {ok:false,retryable:true,retryAfterMs:500};return n===1?page(1):page(11,2);}});
+ const calls:number[]=[],waits:number[]=[];let failures=0,elapsed=0;const result=await readHangarPages({accountId,initial:page(1),restartAtFirst:false,assertActive:()=>{},now:()=>elapsed,sleep:async ms=>{waits.push(ms);elapsed+=ms;},loadPage:async n=>{calls.push(n);if(n===2&&failures++<2)return {ok:false,retryable:true,retryAfterMs:500};return n===1?page(1):page(11,2);}});
  assert.deepEqual(calls,[1,2,2,2]);assert.equal(result.candidate.document.pledges.length,12);assert.equal(waits.reduce((a,b)=>a+b,0),4150);
 });
 test('A verified full final page ends the read without requesting a nonexistent page', async () => {
@@ -82,4 +83,24 @@ test('A failed large background scan preserves the last valid cache and revision
  const cache=new LastSeenStore(directory),initial=await readHangarPages({accountId,initial:page(1,2,null),restartAtFirst:false,assertActive:()=>{},loadPage:async()=>{throw Error('NOT_EXPECTED');}}),before=cache.save(account,initial.candidate);
  const bytes=fs.readFileSync(path.join(directory,accountId+'.json')),background=new BackgroundInventory(cache,()=>account,async()=>{await readHangarPages({accountId,initial:page(1),restartAtFirst:false,assertActive:()=>{},sleep:async()=>{},loadPage:async()=>page(1)});throw Error('MUST_NOT_PUBLISH');},async()=>{});
  await background.refresh(accountId);assert.equal(background.snapshot(accountId).status,'unavailable');assert.equal(background.snapshot(accountId).revision,before.revision);assert.deepEqual(fs.readFileSync(path.join(directory,accountId+'.json')),bytes);
+});
+
+test('180 pages account for request time while preserving sequential reads and the minimum request interval', async () => {
+  let elapsed=0, pauses=0, inFlight=0, maximum=0;
+  const starts:number[]=[];
+  const result=await readHangarPages({
+    accountId,initial:page(1),restartAtFirst:false,assertActive:()=>{},now:()=>elapsed,
+    sleep:async ms=>{elapsed+=ms;pauses+=ms;},
+    loadPage:async n=>{
+      starts.push(elapsed);inFlight++;maximum=Math.max(maximum,inFlight);
+      elapsed+=300;await Promise.resolve();inFlight--;
+      return {...page((n-1)*10+1),activePage:n,totalPages:180,navigation:n===180?'last':'next'};
+    },
+  });
+  assert.equal(result.pagesRead,180);
+  assert.equal(result.candidate.document.pledges.length,1800);
+  assert.equal(maximum,1);
+  assert.equal(pauses,0);
+  assert.equal(elapsed,54_000);
+  assert.ok(starts.every((at,index)=>index===0||at-starts[index-1]!>=150));
 });

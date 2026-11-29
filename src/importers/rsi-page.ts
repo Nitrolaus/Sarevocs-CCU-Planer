@@ -170,7 +170,7 @@ export const RSI_CONNECTION_PROBE = `(() => {
   return result.reason;
 })()`;
 
-export function rsiFetchPageProbe(page: number, hangarUrl: string): string {
+export function rsiFetchPageProbe(page: number, hangarUrl: string, identityOnly = false): string {
   if (!Number.isInteger(page) || page < 1 || page > 5000) throw new Error('Invalid fixed hangar page');
   if (!isPledgesPage(hangarUrl)) throw new Error('Invalid fixed hangar URL');
   // Keep the language of the already validated, opened hangar. Unprefixed pages use RSI's English route.
@@ -205,6 +205,7 @@ export function rsiFetchPageProbe(page: number, hangarUrl: string): string {
       chunks.push(decoder.decode());
       const template = document.createElement('template');
       template.innerHTML = chunks.join('');
+      ${identityOnly ? `const handle = (${readHandle})(template.content); return { ok: typeof handle === 'string' && !!handle, handle };` : ''}
       const extract = ${extractPage};
       return extract(template.content, false, ${JSON.stringify(pageUrl)});
     } catch { return { ok: false, reason: 'page-read-failed', failure: controller.signal.aborted ? 'request-timeout' : 'request-failed', retryable: true }; }

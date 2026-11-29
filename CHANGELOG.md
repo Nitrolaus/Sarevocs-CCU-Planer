@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.3.139 · Alpha
+
+Bestätigte RSI-Anmeldungen werden unabhängig vom vollständigen Hangarabruf verschlüsselt gesichert und zurückgelesen. Erneuerte Anmeldemerkmale erhalten eine frische Kontoprüfung. Ein fehlgeschlagener Hangarabruf erhält den letzten gespeicherten Bestand, und ein Speicherfehler der Anmeldung verwirft keinen gültigen Hangar. Erkannte vorübergehende Netzwerkfehler werden einmal automatisch erneut geprüft. Die Diagnose unterscheidet zusätzliche Dateizugriffsfehler.
+
+Der Hangarleser berücksichtigt die Abrufzeit beim Mindestabstand zwischen Seiten. Vollständigkeits-, Profil-, Größen- und Wiederholungsprüfungen bleiben aktiv.
+
 ## 0.3.138 · Alpha
 
 Bei Sitzungsproblemen kannst du den angezeigten Bugreport nach Eingabe der Support-PIN direkt im Planer versenden. Der Versand erfolgt über FormSubmit im dokumentierten Modus ohne CAPTCHA und benötigt kein eingerichtetes Mailprogramm. Der Dialog nennt den Versanddienst und zeigt dessen Rückmeldung.

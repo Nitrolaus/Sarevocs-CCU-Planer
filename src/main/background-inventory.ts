@@ -6,9 +6,9 @@ import type { SessionSaveResult } from '../importers/rsi';
 import type { UpgradeHistoryResult } from '../domain/upgrade-history';
 
 export type BackgroundStatus = 'idle' | 'connecting' | 'connected' | 'auth-required' | 'unavailable';
-export type BackgroundSnapshot = { status: BackgroundStatus; restoredFromSavedSession?: boolean; revision: string | null; changed: boolean; view?: LastSeen | null; progress?: HangarRefreshProgress };
-export type AuthorizationSnapshot = BackgroundSnapshot & { sessionSave: SessionSaveResult };
-type StoredState = { status: BackgroundStatus; restoredFromSavedSession: boolean; view: LastSeen | null; conciergeRank?: ObservedConciergeRank; purchaseSession?: string };
+export type BackgroundSnapshot = { status: BackgroundStatus; retryable?: boolean; restoredFromSavedSession?: boolean; revision: string | null; changed: boolean; view?: LastSeen | null; progress?: HangarRefreshProgress };
+export type AuthorizationSnapshot = BackgroundSnapshot & { sessionSave: SessionSaveResult; readError?: string };
+type StoredState = { status: BackgroundStatus; retryable?: boolean; restoredFromSavedSession: boolean; view: LastSeen | null; conciergeRank?: ObservedConciergeRank; purchaseSession?: string };
 
 /** Each result belongs to a profile and generation. This class never stages or commits an import. */
 export class BackgroundInventory {
@@ -36,7 +36,7 @@ export class BackgroundInventory {
   snapshot(id: string, knownRevision?: string): BackgroundSnapshot {
     const state = this.state(id), revision = state.view?.revision ?? null;
     const changed = revision !== (knownRevision ?? null);
-    return { status: state.status, restoredFromSavedSession: state.restoredFromSavedSession, revision, changed, ...(changed ? { view: state.view } : {}) };
+    return { status: state.status, ...(state.retryable ? { retryable: true } : {}), restoredFromSavedSession: state.restoredFromSavedSession, revision, changed, ...(changed ? { view: state.view } : {}) };
   }
   conciergeRank(id: string): ObservedConciergeRank | undefined {
     const state = this.state(id);
@@ -61,12 +61,21 @@ export class BackgroundInventory {
     if (this.jobs.has(id)) throw new Error('Background read still active');
     return this.publish(id, candidate, conciergeRank);
   }
+  readUnavailable(id: string) {
+    if (this.jobs.has(id)) throw new Error('Background read still active');
+    const state = this.state(id);
+    state.status = 'unavailable';
+    state.retryable = false;
+    state.restoredFromSavedSession = false;
+    state.conciergeRank = undefined;
+    state.purchaseSession = undefined;
+  }
   private publish(id: string, candidate: ImportCandidate, conciergeRank?: ObservedConciergeRank): LastSeen {
     if (this.stopping) throw new Error('Background stopped');
     const state = this.state(id);
     state.restoredFromSavedSession = false;
     const view = this.cache.save(this.account(id), candidate, state.view);
-    state.view = view; state.status = 'connected'; state.conciergeRank = conciergeRank;
+    state.view = view; state.status = 'connected'; state.retryable = false; state.conciergeRank = conciergeRank;
     state.purchaseSession = this.observedPurchaseSession?.(candidate);
     return view;
   }
@@ -74,7 +83,7 @@ export class BackgroundInventory {
     if (this.stopping || this.account(id).mode !== 'real') return Promise.resolve();
     const existing = this.jobs.get(id); if (existing) return existing;
     const state = this.state(id), epoch = (this.epochs.get(id) ?? 0) + 1;
-    this.epochs.set(id, epoch); state.status = 'connecting'; state.restoredFromSavedSession = false; state.conciergeRank = undefined;
+    this.epochs.set(id, epoch); state.status = 'connecting'; state.retryable = false; state.restoredFromSavedSession = false; state.conciergeRank = undefined;
     const current = () => !this.stopping && this.epochs.get(id) === epoch;
     const job = (async () => {
       try {
@@ -90,6 +99,7 @@ export class BackgroundInventory {
       } catch (error) {
         if (!current()) return;
         const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+        state.retryable = code === 'unavailable' && !!error && typeof error === 'object' && 'retryable' in error && error.retryable === true;
         state.status = code === 'auth-required' ? 'auth-required' : code === 'cancelled' ? 'idle' : 'unavailable';
       } finally {
         if (this.epochs.get(id) === epoch) this.jobs.delete(id);

@@ -21,20 +21,22 @@ export { RSI_PAGE_PROBE, RSI_CONNECTION_PROBE } from './rsi-page';
 export type LoginStatus = { state: 'closed' | 'login-required' | 'page-ready' | 'restricted' | 'error'; message: string; progress?: HangarRefreshProgress };
 export type BackgroundRestoreCode = 'auth-required' | 'unavailable' | 'cancelled';
 export class BackgroundRestoreError extends UserError {
-  constructor(readonly code: BackgroundRestoreCode) {
+  constructor(readonly code: BackgroundRestoreCode, readonly retryable = false) {
     super(code === 'auth-required' ? 'Gespeicherte RSI-Anmeldung wird nicht akzeptiert. Bitte ausdrücklich neu verbinden.' :
       code === 'cancelled' ? 'Hintergrundprüfung beendet.' : 'Gespeicherte RSI-Anmeldung konnte im Hintergrund nicht geprüft werden.');
   }
 }
 type RsiIdentity = ImportCandidate['document']['account'];
 type SessionSaveIssue = 'missing-handle' | 'profile-mismatch' | 'missing-auth' | 'auth-changed';
-export type SessionSaveResult = 'saved' | 'not-requested' | SessionSaveIssue;
+export type SessionSaveResult = 'saved' | 'failed' | 'not-requested' | SessionSaveIssue;
 type RsiSession = { session: Electron.Session; remember: boolean; closing: boolean;
   verified?: { identity: RsiIdentity; cookies: StoredCookie[] }; saveIssue?: SessionSaveIssue;
+  saved?: { identity: RsiIdentity; cookies: StoredCookie[] }; saveTask?: Promise<boolean>;
+  checkpointAttempted?: boolean; restoredAuthProof?: string;
   closeTask: Promise<SessionSaveResult> | null; failure: string | null;
   automatic: boolean; returnPending: object | null; hangarTransitioned: boolean;
   background: boolean; hideHangar: boolean; loginDocument: boolean; navigationRevision: number;
-  restoreFailure: BackgroundRestoreCode | null; buybackListUrl?: string };
+  restoreFailure: BackgroundRestoreCode | null; restoreRetryable?: boolean; buybackListUrl?: string };
 type ConnectionAttempt = { cancelled: boolean; done: Promise<void>; finish: () => void; timedOut?: boolean };
 type RestoreAttempt = ConnectionAttempt & { timedOut: boolean };
 type RankObservation = { signal: AbortSignal; accept: (rank: ObservedConciergeRank) => void };
@@ -70,6 +72,75 @@ export class RsiLogin {
   }
   private async cookies(isolated: Electron.Session): Promise<StoredCookie[]> {
     return (await isolated.cookies.get({})).map(captureRsiCookie).filter((c): c is StoredCookie => c !== null);
+  }
+  private async saveVerified(accountId: string, state: RsiSession, assertActive = () => {}) {
+    const verified = state.verified;
+    if (!verified || !this.canRemember(accountId, verified.identity)) return false;
+    if (isDeepStrictEqual(state.saved, verified)) return true;
+    const stillAssigned = () => {
+      assertActive();
+      if (!this.canRemember(accountId, verified.identity)) {
+        this.history?.record('save-profile-mismatch');
+        throw new UserError('Das RSI-Konto gehört nicht mehr zum ausgewählten Profil.');
+      }
+    };
+    const task = this.vault.save(accountId, verified.cookies, this.history, stillAssigned);
+    state.saveTask = task;
+    try {
+      const saved = await task;
+      if (saved) state.saved = verified;
+      return saved;
+    } finally { if (state.saveTask === task) state.saveTask = undefined; }
+  }
+  private async checkpointLogin(accountId: string, state: RsiSession, win: BrowserWindow, current: () => void) {
+    if (state.checkpointAttempted || !(state.remember || state.background)) return;
+    const url = win.webContents.getURL(), revision = state.navigationRevision;
+    const check = () => {
+      current();
+      if (state.closing || this.stopping || win.isDestroyed()) throw new UserError('Verbindung beendet.');
+      if (state.navigationRevision !== revision || win.webContents.getURL() !== url || !isPledgesPage(url)) {
+        throw new UserError('Seite während der Prüfung gewechselt oder Fenster geschlossen. Keine Übernahme.');
+      }
+    };
+    check();
+    const before = await this.cookies(state.session);
+    const proof = purchaseSessionProof(before);
+    if (!proof || state.background && proof === state.restoredAuthProof) return;
+    const handle = referenceSchema.safeParse(await win.webContents.executeJavaScriptInIsolatedWorld(1, [{code: RSI_HANDLE_PROBE}]));
+    check();
+    if (!handle.success || handle.data.startsWith('rsi-local:')) return;
+    const identity: RsiIdentity = {reference:handle.data,identityKind:'rsi-handle'};
+    if (!this.canRemember(accountId, identity)) return;
+    const latest = await this.cookies(state.session);
+    check();
+    if (proof !== purchaseSessionProof(latest)) return;
+    const confirmed = await this.readVerifiedCookies(accountId, state, win, identity, url, check);
+    check();
+    if (!confirmed) return;
+    state.checkpointAttempted = true;
+    state.verified = {identity,cookies:confirmed};
+    try {
+      if (await this.saveVerified(accountId, state, check)) this.history?.record('save-checkpoint');
+    } catch { check(); this.history?.record('save-failed'); }
+  }
+  private async readVerifiedCookies(accountId: string, state: RsiSession, win: BrowserWindow,
+    identity: RsiIdentity, startUrl: string, check: () => void): Promise<StoredCookie[] | null> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        check();
+        const before = await this.cookies(state.session);
+        const proof = purchaseSessionProof(before);
+        if (!proof || identity.identityKind !== 'rsi-handle') return null;
+        const page = await win.webContents.executeJavaScriptInIsolatedWorld(1, [{ code: rsiFetchPageProbe(1, startUrl, true) }]);
+        check();
+        const handle = referenceSchema.safeParse(page?.handle);
+        if (page?.ok !== true || !handle.success || handle.data !== identity.reference || !this.canRemember(accountId, identity)) return null;
+        const after = await this.cookies(state.session);
+        check();
+        if (hasAuthenticationCookie(after) && proof === purchaseSessionProof(after)) return after;
+      } catch { check(); return null; }
+    }
+    return null;
   }
   status(accountId: string): LoginStatus { return this.statuses.get(accountId) ?? { state: 'closed', message: 'Noch keine RSI-Anmeldung geprüft.' }; }
   purchaseSessionFor(candidate: ImportCandidate) { return this.observedPurchaseSessions.get(candidate); }
@@ -132,10 +203,10 @@ export class RsiLogin {
         if (!win || !state) throw new BackgroundRestoreError('unavailable');
         while (true) {
           active();
-          if (state.restoreFailure) throw new BackgroundRestoreError(state.restoreFailure);
+          if (state.restoreFailure) throw new BackgroundRestoreError(state.restoreFailure, state.restoreRetryable);
           if (state.closing || win.isDestroyed()) throw new BackgroundRestoreError('cancelled');
           const status = this.status(accountId);
-          if (['restricted', 'error'].includes(status.state)) throw new BackgroundRestoreError('unavailable');
+          if (['restricted', 'error'].includes(status.state)) throw new BackgroundRestoreError('unavailable', state.restoreRetryable);
           const url = win.webContents.getURL();
           if (!win.webContents.isLoadingMainFrame() && url && url !== 'about:blank') {
             if (!isPledgesPage(url)) throw new BackgroundRestoreError(isRsiLoginPage(url) ? 'auth-required' : 'unavailable');
@@ -146,13 +217,15 @@ export class RsiLogin {
             if (observation === 'ready') {
               // Only the initial hidden session check has a deadline. A valid large hangar may take longer.
               clearTimeout(timer); timer=undefined; deadline=Infinity;
+              await this.checkpointLogin(accountId, state, win, active);
               candidate = await this.probe(accountId);
               active();
               if (state.restoreFailure) throw new BackgroundRestoreError(state.restoreFailure);
-              // Only a successfully read session may rotate the encrypted capsule.
+              // A completed background read may also save its final verified cookies.
               state.remember = true;
               break;
             }
+            await this.checkpointLogin(accountId, state, win, active);
           }
           await new Promise(resolve => setTimeout(resolve, 250));
         }
@@ -223,7 +296,8 @@ export class RsiLogin {
     }
     const state: RsiSession = { session: isolated, remember: background ? false : remember, closing: false, closeTask: null, failure: null,
       automatic, returnPending: null, hangarTransitioned: false, background, hideHangar,
-      loginDocument: false, navigationRevision: 0, restoreFailure: null };
+      loginDocument: false, navigationRevision: 0, restoreFailure: null,
+      restoredAuthProof: restoredBackground ? purchaseSessionProof(restoredBackground) : undefined };
     this.sessions.set(accountId, state);
     isolated.setPermissionCheckHandler(() => false);
     isolated.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
@@ -330,6 +404,7 @@ export class RsiLogin {
       if (state.closing || code === -3) return;
       const message = this.record({ event: 'load-failed', target: connectionTarget(url), resource: main ? 'mainFrame' : 'subFrame', code, networkError: networkErrorName(code) });
       if (main) {
+        state.restoreRetryable = new Set([-7, -21, -100, -101, -102, -104, -105, -106, -109, -118, -130, -137]).has(code);
         this.statuses.set(accountId, { state: 'error', message });
         showRsiPage(url);
       }
@@ -430,6 +505,7 @@ export class RsiLogin {
             if (!state.hangarTransitioned && rsiReturnCandidate(url)) this.queueHangarReturn(state);
             else throw new UserError(this.record({ event: 'navigation-blocked', target: connectionTarget(url), resource: 'mainFrame', reason: 'navigation-policy' }));
           } else if (isPledgesPage(url)) {
+            await this.checkpointLogin(accountId, state, win, current);
             const observation: unknown = await win.webContents.executeJavaScript(RSI_CONNECTION_PROBE);
             current();
             const fixed = HANGAR_OBSERVATIONS.find(x => x === observation);
@@ -500,7 +576,7 @@ export class RsiLogin {
     if (!isPledgesPage(win.webContents.getURL())) throw new UserError('RSI hat noch keine Hangarseite geöffnet. Anmeldung zuerst abschließen.');
     const active = this.sessions.get(accountId);
     if (!active || active.closing) throw new UserError('Verbindung beendet.');
-    active.verified = undefined;
+    active.verified = active.saved;
     active.saveIssue = undefined;
     const startUrl = win.webContents.getURL();
     const navigationRevision = active.navigationRevision;
@@ -515,6 +591,7 @@ export class RsiLogin {
     checkWindow();
     const auth = (items: StoredCookie[]) => items.filter(c => isAuthenticationCookieName(c.name))
       .map(c => [c.name, c.domain, c.path, c.value]).sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    await this.checkpointLogin(accountId, active, win, checkWindow);
     const raw = await win.webContents.executeJavaScript(RSI_PAGE_PROBE);
     checkWindow();
     if (!raw || raw.ok !== true) {
@@ -638,7 +715,14 @@ export class RsiLogin {
         const latest = await this.cookies(active.session);
         checkWindow();
         if (isDeepStrictEqual(auth(snapshot), auth(latest))) active.verified = {identity, cookies: latest};
-        else active.saveIssue = 'auth-changed';
+        else {
+          const renewed = await this.readVerifiedCookies(accountId, active, win, identity, startUrl, checkWindow);
+          checkWindow();
+          if (renewed) {
+            active.verified = { identity, cookies: renewed };
+            this.history?.record('save-auth-renewed');
+          } else active.saveIssue = 'auth-changed';
+        }
       }
     }
     // A user-authorized hangar read can report rank from the same temporary session.
@@ -693,16 +777,17 @@ export class RsiLogin {
     return state.closeTask;
   }
   private async finishClose(accountId: string, state: RsiSession): Promise<SessionSaveResult> {
+    await state.saveTask?.catch(() => {});
     this.windows.get(accountId)?.webContents.stop();
     let result: SessionSaveResult = state.remember ? state.saveIssue ?? 'missing-auth' : 'not-requested';
     let saveFailed = false;
-    if (state.remember && state.verified) {
+    if (state.remember && state.verified && !state.saveIssue) {
       try {
         result = !this.canRemember(accountId, state.verified.identity) ? 'profile-mismatch'
-          : await this.vault.save(accountId, state.verified.cookies) ? 'saved' : 'missing-auth';
+          : await this.saveVerified(accountId, state) ? 'saved' : 'missing-auth';
         state.failure = null;
       }
-      catch { saveFailed = true; state.failure = 'Sitzung konnte beim Schließen nicht sicher gespeichert werden. Keine Klartext-Ersatzspeicherung.'; }
+      catch { saveFailed = true; result = 'failed'; state.failure = 'Sitzung konnte beim Schließen nicht sicher gespeichert werden. Keine Klartext-Ersatzspeicherung.'; }
     }
     if (state.remember || !state.background) this.history?.record(saveFailed ? 'save-failed' : `save-${result}`);
     const failure = state.failure;
@@ -710,7 +795,6 @@ export class RsiLogin {
     await state.session.clearStorageData(); await state.session.clearCache();
     this.sessions.delete(accountId);
     this.statuses.set(accountId, { state: failure ? 'error' : 'closed', message: failure ?? (state.remember ? result === 'saved' ? 'Anmeldecookies Windows-verschlüsselt gespeichert; Gültigkeit bestimmt RSI.' : 'Keine neue Anmeldung gespeichert.' : 'Fenster geschlossen; flüchtige Sitzung verworfen.') });
-    if (failure) throw new UserError(failure);
     return result;
   }
   async remove(accountId: string) {
@@ -725,6 +809,6 @@ export class RsiLogin {
     const results = await Promise.allSettled([
       ...[...this.sessions.keys()].map(id => this.close(id)), ...attempts.map(attempt => attempt.done),
     ]);
-    return results.every(r => r.status === 'fulfilled');
+    return results.every(r => r.status === 'fulfilled' && r.value !== 'failed');
   }
 }

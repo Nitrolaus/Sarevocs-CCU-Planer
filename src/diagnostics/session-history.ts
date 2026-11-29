@@ -26,6 +26,16 @@ export const sessionEventLabels = {
   'restore-timeout': 'Zeitüberschreitung bei der Prüfung der gespeicherten Sitzung.',
   'restore-cancelled': 'Automatische Wiederverbindung abgebrochen.',
   'save-saved': 'Geprüfte Sitzung wurde verschlüsselt gespeichert.',
+  'save-readback-verified': 'Verschlüsselte Sitzungsdatei wurde zurückgelesen und erfolgreich entschlüsselt.',
+  'save-readback-failed': 'Die Rückleseprüfung der verschlüsselten Sitzungsdatei ist fehlgeschlagen.',
+  'save-checkpoint': 'Bestätigte Anmeldung wurde vor dem vollständigen Hangarabruf gesichert.',
+  'save-auth-renewed': 'Erneuerte Anmeldung wurde mit einer frischen RSI-Antwort demselben Konto zugeordnet.',
+  'storage-access-denied': 'Zugriff auf Sitzungsdatei verweigert (EACCES/EPERM).',
+  'storage-busy': 'Sitzungsdatei ist vorübergehend gesperrt (EBUSY/EAGAIN/ETXTBSY).',
+  'storage-full': 'Auf dem Laufwerk ist kein Speicherplatz frei (ENOSPC).',
+  'storage-readonly': 'Sitzungsspeicher ist schreibgeschützt (EROFS).',
+  'storage-missing': 'Datei oder übergeordneter Ordner ist nicht vorhanden (ENOENT).',
+  'restore-retry': 'Ein vorübergehender Verbindungsfehler wird einmal automatisch erneut geprüft.',
   'save-not-requested': 'Sitzung wurde ohne neue Speicherung geschlossen.',
   'save-missing-handle': 'RSI-Kontozuordnung fehlte zum Speichern.',
   'save-profile-mismatch': 'RSI-Kontozuordnung passte nicht zum lokalen Profil.',
@@ -38,6 +48,15 @@ export const sessionEventLabels = {
 export type SessionHistoryEvent = keyof typeof sessionEventLabels;
 export type SessionHistoryEntry = { at: string; version: string; event: SessionHistoryEvent };
 export type SessionHistorySink = Pick<SessionHistory, 'record'>;
+export function recordSessionStorageError(history: SessionHistorySink | undefined, error: unknown) {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  const events: Record<string, SessionHistoryEvent> = {
+    EACCES: 'storage-access-denied', EPERM: 'storage-access-denied',
+    EBUSY: 'storage-busy', EAGAIN: 'storage-busy', ETXTBSY: 'storage-busy',
+    ENOSPC: 'storage-full', EROFS: 'storage-readonly', ENOENT: 'storage-missing',
+  };
+  if (typeof code === 'string' && Object.hasOwn(events, code)) history?.record(events[code]!);
+}
 const validEvent = (value: unknown): value is SessionHistoryEvent => typeof value === 'string' && Object.hasOwn(sessionEventLabels, value);
 const validVersion = (value: unknown): value is string => typeof value === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(value);
 const maxEntries = 64;
