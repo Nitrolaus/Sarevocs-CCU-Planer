@@ -162,6 +162,8 @@ const extractPage = String.raw`(root, live, pageUrl) => {
 
 export const RSI_PAGE_PROBE = `(() => { const extract = ${extractPage}; return extract(document, true, location.href); })()`;
 export const RSI_HANDLE_PROBE = `(() => (${readHandle})(document))()`;
+// A missing field may be checked against a fresh response; conflicting fields may not.
+export const RSI_HANDLE_MISSING_PROBE = `(() => ![...document.querySelectorAll('.c-account-sidebar__profile-info-handle')].some(node => (node.textContent || '').trim()))()`;
 export const RSI_CONNECTION_PROBE = `(() => {
   const result = (${RSI_PAGE_PROBE});
   if (result.ok) return 'ready';

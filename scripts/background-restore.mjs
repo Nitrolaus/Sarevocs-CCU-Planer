@@ -32,13 +32,15 @@ await build({ entryPoints: ['tests/background-restore-harness.ts'], outfile: har
   } }] });
 const env = { ...process.env, TEMP: path.resolve('work/temp/tooling'), TMP: path.resolve('work/temp/tooling') };
 delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
-const child = spawn(require('electron'), [harness, '--test-root=' + folder, '--data-dir=' + path.join(folder, 'data'), '--disable-gpu', '--disable-background-networking'], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+const child = spawn(require('electron'), [harness, '--test-root=' + folder, '--data-dir=' + path.join(folder, 'data'), '--disable-gpu', '--disable-background-networking', ...process.argv.slice(2)], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
 let output = '';
 child.stdout.on('data', data => { output += data; });
 const timeout = setTimeout(() => {
   if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
   else child.kill();
-}, 75000);
+// The expanded suite includes real encryption and diagnostic persistence across 42 scenarios.
+// Individual recognition, cancellation and fixture deadlines remain unchanged.
+}, 105000);
 child.on('error', error => { clearTimeout(timeout); console.error(error.message); process.exitCode = 1; });
 child.on('exit', code => {
   clearTimeout(timeout);

@@ -196,7 +196,7 @@ async function start() {
     if (retried) {
       const current = background.snapshot(id);
       if (current.status !== 'unavailable' || !current.retryable) return current;
-      sessionHistory.record('restore-retry');
+      sessionHistory.record('restore-retry',{profileId:id});
     }
     await background.refresh(id);
     return background.snapshot(id);
@@ -219,7 +219,15 @@ async function start() {
       if (shuttingDown) throw new UserError('Programm wird beendet.');
       let data: unknown;
       switch (cmd.action) {
-        case 'sessionReport.preview': data = sessionReports.preview(); break;
+        case 'sessionReport.preview': {
+          if(selectedAccountId)try{
+            const account=store.account(selectedAccountId);
+            sessionHistory.record('diagnostic-requested',{profileId:account.id});
+            sessionHistory.record(account.reference===null?'profile-unbound':account.identityKind==='rsi-handle'?'profile-handle-bound':'profile-manual-bound',{profileId:account.id});
+            login.recordDiagnostics(account.id);
+          }catch{sessionHistory.record('diagnostic-profile-unavailable');}
+          data=sessionReports.preview();break;
+        }
         case 'sessionReport.send': data = await sessionReports.send(cmd.id, cmd.pin); break;
         case 'fleetyards.preview':{
           if(selectedAccountId!==cmd.accountId)throw new UserError('Exportprofil ist nicht mehr ausgewählt.');

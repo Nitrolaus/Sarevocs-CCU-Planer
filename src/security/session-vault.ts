@@ -28,6 +28,11 @@ export class SessionVault {
     if (!accountIdSchema.safeParse(accountId).success) throw new UserError('Ungültiges Kontoprofil für den Anmeldespeicher.');
     return path.join(this.directory, accountId + '.session.enc');
   }
+  presence(accountId:string):'present'|'missing'|'unreadable' {
+    const file=this.file(accountId);
+    try {const stat=fs.lstatSync(file);return stat.isFile()&&stat.size>0&&stat.size<=2*1024*1024?'present':'unreadable';}
+    catch(error){return (error as NodeJS.ErrnoException)?.code==='ENOENT'?'missing':'unreadable';}
+  }
   async status(accountId: string) {
     const file = this.file(accountId);
     const stored = fs.existsSync(file);
@@ -39,23 +44,26 @@ export class SessionVault {
     } catch { return { available: true, saved: false, stored, directory: this.directory, error: 'Gespeicherte Anmeldung nicht lesbar. Die Datei bleibt erhalten.' }; }
   }
   async save(accountId: string, cookies: StoredCookie[], history?: SessionHistorySink, assertActive = () => {}) {
-    const destination = this.file(accountId); await this.ready(history); assertActive();
+    const destination = this.file(accountId);history?.record('save-start');await this.ready(history); assertActive();
     const approved = cookies.filter(officialCookie);
     const capsule = capsuleSchema.parse({ schemaVersion: 1, accountId, issuer: 'https://robertsspaceindustries.com', cookies: approved });
     // Consent/device-only snapshots must neither create an alleged login nor overwrite a saved login.
-    if (!hasAuthenticationCookie(capsule.cookies)) return false;
+    if (!hasAuthenticationCookie(capsule.cookies)) {history?.record('save-missing-auth');return false;}
     const plaintext = JSON.stringify(capsule);
     if (Buffer.byteLength(plaintext, 'utf8') > 1024 * 1024) throw new UserError('Sitzungsumfang unerwartet groß. Keine Speicherung.');
     const encrypted = await this.encryption.encryptStringAsync(plaintext);
     assertActive();
     if (!encrypted.length || encrypted.includes(Buffer.from(plaintext))) throw new UserError('Sitzungsverschlüsselung fehlgeschlagen. Keine Speicherung.');
+    history?.record('save-encrypted');
     const temp = path.join(this.directory, accountId + '.' + randomUUID() + '.session.pending');
     try {
       const fd = fs.openSync(temp, 'wx');
       try { fs.writeFileSync(fd, encrypted); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       await this.verifyWrite(temp, plaintext, history);
+      history?.record('save-temp-verified');
       assertActive();
       fs.renameSync(temp, destination);
+      history?.record('save-committed');
       await this.verifyWrite(destination, plaintext, history);
       history?.record('save-readback-verified');
     } catch (error) {
@@ -74,6 +82,7 @@ export class SessionVault {
   }
   async load(accountId: string, persistReEncryption = true, history?: SessionHistorySink): Promise<StoredCookie[]> {
     this.file(accountId);
+    history?.record('load-start');
     try { await this.ready(history); }
     catch (error) { history?.record('vault-unavailable'); throw error; }
     try {

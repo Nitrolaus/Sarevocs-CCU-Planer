@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sessionEventLabels, type SessionHistoryEntry } from './session-history';
+import { MAX_SESSION_HISTORY_ENTRIES, sessionHistoryLine, type SessionHistoryEntry } from './session-history';
 import { runtimeVersions } from './technical-report';
 
 export const reportRecipient = 'ccubot@pm.me';
@@ -49,17 +49,27 @@ export class SessionReports {
 
   preview() {
     const version = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(this.version) ? this.version : 'unbekannt';
-    const events = this.connectionLines();
-    for (const row of this.entries().slice(-64)) {
-      if (!Object.hasOwn(sessionEventLabels, row.event) || !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(row.version)
-        || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(row.at)) continue;
-      events.push(row.at + '  [' + row.version + ']  ' + sessionEventLabels[row.event]);
+    const events = [...this.connectionLines()];
+    for (const row of this.entries().slice(-MAX_SESSION_HISTORY_ENTRIES)) {
+      const line=sessionHistoryLine(row);
+      if (line) events.push(line);
     }
     events.sort((a,b) => a.slice(0,24).localeCompare(b.slice(0,24)));
     if (!events.length) events.push('Noch keine Ereignisse verfügbar.');
     const id = randomUUID();
-    const text = ['CCU-Planer · Bugreport', 'Programmversion: ' + version, ...runtimeVersions(), '',
-      'Verlauf (UTC, alle Planerprofile dieses Windows-Benutzers)', '', ...events].join('\r\n');
+    const header=['CCU-Planer · Bugreport', 'Programmversion: ' + version, ...runtimeVersions(), '',
+      'Start und Profil sind technische Kennungen ohne Kontonamen. Zeiten in UTC.',
+      'Verlauf (alle Planerprofile dieses Windows-Benutzers)', ''];
+    // A larger local journal must still fit in the single reviewed email attachment.
+    const retained:string[]=[];
+    let bytes=Buffer.byteLength(header.join('\r\n'),'utf8')+256;
+    for(const line of [...events].reverse()){
+      const size=Buffer.byteLength(line,'utf8')+2;
+      if(bytes+size>30_000)break;
+      retained.unshift(line);bytes+=size;
+    }
+    if(retained.length<events.length)header.push('Ältere Ereignisse wegen der Berichtsgröße ausgelassen.');
+    const text = [...header,...retained].join('\r\n');
     this.shown = { id, text, expires: this.now() + tenMinutes };
     return { id, text, recipient: reportRecipient, subject: reportSubject };
   }

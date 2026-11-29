@@ -9,6 +9,8 @@ import { SessionVault, type StoredCookie } from '../src/security/session-vault';
 import { BackgroundInventory } from '../src/main/background-inventory';
 import { LastSeenStore } from '../src/storage/last-seen';
 import type { Account } from '../src/domain/model';
+import {SessionHistory} from '../src/diagnostics/session-history';
+import {SessionReports} from '../src/diagnostics/session-report';
 
 const root = path.resolve(process.argv.find(x => x.startsWith('--test-root='))!.slice(12));
 const data = path.resolve(process.argv.find(x => x.startsWith('--data-dir='))!.slice(11));
@@ -23,7 +25,8 @@ const cookie = (value = 'SYNTHETIC_AUTH_ONLY'): StoredCookie => ({ name: 'Rsi-To
 const ready = `<ul class="list-items"><li><input class="js-pledge-id" value="synthetic-ccu"><input class="js-pledge-name" value="SYNTHETIC CCU"><input class="js-upgrade-data" value='{&quot;match_items&quot;:[{&quot;name&quot;:&quot;SYNTHETIC FROM&quot;}],&quot;target_items&quot;:[{&quot;name&quot;:&quot;SYNTHETIC TO&quot;}]}'><div class="items-col">SYNTHETIC ONLY</div></li></ul>`;
 type Scenario = 'ready' | 'redirect' | 'login' | 'consent' | 'challenge' | 'missing-handle' | 'different-handle' | 'rotation-during-probe' | 'duplicate-delayed-handle' | 'async-delayed-handle'
   | 'delayed-handle' | 'conflicting-delayed-handles' | 'delayed-handle-after-navigation'
-  | 'verified-rotation' | 'wrong-owner-rotation' | 'unstable-rotation' | 'broken-hangar' | 'network-failed';
+  | 'verified-rotation' | 'wrong-owner-rotation' | 'unstable-rotation' | 'broken-hangar' | 'network-failed' | 'stalled-resource'
+  | 'fresh-handle' | 'fresh-wrong-handle' | 'conflicting-fresh-handle';
 let scenario: Scenario = 'ready', phase = 'INIT', rotate = false, proofRequests = 0;
 const requests: string[] = [], readFlags: boolean[] = [], saves: StoredCookie[][] = [], values: RsiLogin[] = [], results: string[] = [];
 let loadGate: { entered: boolean; release: () => void; promise: Promise<void> } | undefined;
@@ -32,18 +35,21 @@ let failLoginPage = false;
 let signInInterruptsHangar = false;
 let cookieReadGate: ReturnType<typeof gate> | undefined, probeFinished = false;
 let waitingForHandle = false;
+let stalledDocumentReady = false, pendingResourceRequests = 0;
 function gate() { let release = () => {}; const promise = new Promise<void>(resolve => { release = resolve; }); return { entered: false, release, promise }; }
 async function until(test: () => boolean | Promise<boolean>, code: string) { for (let i = 0; i < 300; i++) { if (await test()) return; await wait(20); } throw new Error(code); }
 function fakeVault(cookies: StoredCookie[] = [cookie()]): SessionVault {
   return { load: async (_id: string, migration = true) => { readFlags.push(migration); if (loadGate) { loadGate.entered = true; await loadGate.promise; } return cookies; },
     save: async (_id: string, incoming: StoredCookie[]) => { saves.push(incoming); return true; } } as unknown as SessionVault;
 }
-function value(vault = fakeVault()) { const result = new RsiLogin(vault, undefined, undefined, (_id, identity) => identity.reference === 'SYNTHETIC_OWNER'); values.push(result); return result; }
+function value(vault = fakeVault(),history?:SessionHistory) { const result = new RsiLogin(vault, undefined, undefined, (_id, identity) => identity.reference === 'SYNTHETIC_OWNER',undefined,undefined,undefined,history); values.push(result); return result; }
 function outcome<T>(task: Promise<T>) { return task.then(result => ({ result, error: undefined }), error => ({ result: undefined, error })); }
 function failure(error: unknown, code: string) { assert.ok(error instanceof BackgroundRestoreError); assert.equal(error.code, code); }
 function noPresentation() { assert.equal(native.created.every(x => x.show === false && (x.win.isDestroyed() || !x.win.isVisible())), true); assert.equal(native.actions.some(x => ['show', 'focus', 'restore'].includes(x.action)), false); }
 async function check(name: string, run: () => Promise<void>) {
-  phase = name; scenario = 'ready'; rotate = false; proofRequests = 0; waitingForHandle = false; native.created.length = 0; native.actions.length = 0; requests.length = 0; readFlags.length = 0; saves.length = 0;
+  const only = process.argv.find(value => value.startsWith('--test-case='))?.slice(12);
+  if (only && only !== name) return;
+  phase = name; scenario = 'ready'; rotate = false; proofRequests = 0; waitingForHandle = false; stalledDocumentReady = false; pendingResourceRequests = 0; native.created.length = 0; native.actions.length = 0; requests.length = 0; readFlags.length = 0; saves.length = 0;
   await run(); results.push(name); console.log('PASS: ' + name);
 }
 
@@ -71,24 +77,37 @@ app.whenReady().then(async () => {
       return;
     }
     let body = url === loginUrl || scenario === 'login' ? '<input type="password">' : scenario === 'consent' ? '<button>Use necessary cookies only</button>' + ready : scenario === 'challenge' ? '<p>SYNTHETIC CHALLENGE</p>' : ready;
-    if (scenario !== 'missing-handle' && !scenario.includes('delayed-handle')) body = '<span class="c-account-sidebar__profile-info-handle">' + (scenario === 'different-handle' ? 'SYNTHETIC_OTHER' : 'SYNTHETIC_OWNER') + '</span>' + body;
+    if (scenario !== 'missing-handle' && !scenario.includes('delayed-handle') && !scenario.startsWith('fresh-')) body = '<span class="c-account-sidebar__profile-info-handle">' + (scenario === 'different-handle' ? 'SYNTHETIC_OTHER' : 'SYNTHETIC_OWNER') + '</span>' + body;
+    if (scenario === 'conflicting-fresh-handle') body = '<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_OTHER</span>'+body;
     if (scenario === 'broken-hangar') body = '<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_OWNER</span><p>Malformed synthetic inventory</p>';
+    if (scenario === 'stalled-resource' && url === hangar) body += '<img src="/images/synthetic-never-finishes.png">';
     const protocol = this.webContents.session.protocol;
     if (protocol.isProtocolHandled('https')) protocol.unhandle('https');
     protocol.handle('https', async request => {
+      if (scenario === 'stalled-resource' && request.url === 'https://robertsspaceindustries.com/images/synthetic-never-finishes.png') {
+        pendingResourceRequests++;
+        return new Response(new ReadableStream<Uint8Array>({start(controller){controller.enqueue(new Uint8Array([137,80,78,71,13,10,26,10]));},cancel(){}}),{headers:{'content-type':'image/png'}});
+      }
       const proof = scenario !== 'rotation-during-probe' && /^https:\/\/robertsspaceindustries\.com\/en\/account\/pledges\?page=1&pagesize=10$/.test(request.url);
       if (request.url !== url && !proof) return new Response(null,{status:404});
       let responseBody = body;
       if (proof) {
         proofRequests++;
+        if (scenario.startsWith('fresh-') || scenario === 'conflicting-fresh-handle') {
+          responseBody = '<span class="c-account-sidebar__profile-info-handle">'+(scenario==='fresh-wrong-handle'?'SYNTHETIC_OTHER':'SYNTHETIC_OWNER')+'</span>'+ready;
+        }
         if (scenario === 'wrong-owner-rotation') responseBody = body.replaceAll('SYNTHETIC_OWNER','SYNTHETIC_OTHER');
         if (scenario === 'unstable-rotation') await this.webContents.session.cookies.set({
           url:'https://robertsspaceindustries.com/',name:'Rsi-Token',value:'SYNTHETIC_UNSTABLE_'+proofRequests,secure:true,httpOnly:true,
         });
       }
-      return new Response('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; connect-src https://robertsspaceindustries.com; style-src \'unsafe-inline\'">'+responseBody,
+      return new Response('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src https://robertsspaceindustries.com; connect-src https://robertsspaceindustries.com; style-src \'unsafe-inline\'">'+responseBody,
         {headers:{'content-type':'text/html; charset=utf-8'}});
     });
+    if (scenario === 'stalled-resource' && url === hangar) {
+      this.webContents.getURL = () => url;
+      this.webContents.once('dom-ready', () => {stalledDocumentReady = this.webContents.isLoadingMainFrame();});
+    }
     await originalLoad.call(this, url);
     const rotateCookie = () => this.webContents.session.cookies.set({ url: 'https://robertsspaceindustries.com/', name: 'Rsi-Token', value: 'SYNTHETIC_ROTATED_ONLY', secure: true, httpOnly: true });
     if (rotate) await rotateCookie();
@@ -365,6 +384,142 @@ app.whenReady().then(async () => {
         failure((await outcome(value().resume(randomUUID(), parent))).error, 'unavailable');
       } finally { globalThis.setTimeout = timeout; }
       noPresentation(); assert.equal(native.created[0]!.win.isDestroyed(), true); assert.equal(saves.length, 0);
+    });
+    await check('FRESH_RESPONSE_CONFIRMS_MISSING_LIVE_HANDLE_AND_RESTART', async () => {
+      scenario='fresh-handle';
+      const directory=path.join(data,'fresh-identity-vault');
+      const actualVault=new SessionVault(directory,migrating,path.join(data,'synthetic-key'));
+      const id=randomUUID();
+      await actualVault.save(id,[cookie()]);
+      const historyDirectory=path.join(data,'restart-diagnostics');
+      const firstHistory=new SessionHistory(historyDirectory,'0.3.139');firstHistory.record('app-start');
+      const login=value(actualVault,firstHistory);
+      const candidate=await login.connect(id,parent,true,{hideHangar:true});
+      assert.equal(candidate.document.account.reference,'SYNTHETIC_OWNER');
+      assert.equal(candidate.document.account.identityKind,'rsi-handle');
+      assert.equal(await login.close(id),'saved');
+      assert.ok((await actualVault.load(id,false)).length>0);
+      login.recordDiagnostics(id);
+      const nextHistory=new SessionHistory(historyDirectory,'0.3.139');nextHistory.record('app-start');
+      const after=value(actualVault,nextHistory);
+      assert.equal((await after.resume(id,parent))?.document.account.reference,'SYNTHETIC_OWNER');
+      assert.ok(proofRequests>0);
+      assert.deepEqual(requests,[hangar,hangar],'A restart must not open a sign-in page');
+      const entries=nextHistory.entries();
+      for(const event of ['identity-dom-missing','identity-response-verified','save-encrypted','save-temp-verified','save-committed','save-readback-verified','load-start','load-ready','restore-connected']){
+        assert.ok(entries.some(row=>row.event===event),'Diagnostic step missing: '+event);
+      }
+      assert.equal(new Set(entries.filter(row=>row.profile).map(row=>row.profile)).size,1);
+      assert.equal(new Set(entries.map(row=>row.run)).size,2);
+      const sent:string[]=[];
+      const reports=new SessionReports('0.3.139',()=>nextHistory.entries(),async text=>{sent.push(text);return 'submitted';},()=> 'ready',()=>[]);
+      const preview=reports.preview();
+      assert.doesNotMatch(preview.text,/SYNTHETIC_|session[.]enc|synthetic-key/);assert.ok(!preview.text.includes(id));
+      assert.equal((await reports.send(preview.id,'5791')).status,'submitted');assert.deepEqual(sent,[preview.text]);
+      fs.writeFileSync(path.join(root,'synthetic-bugreport.txt'),preview.text);
+      noPresentation();
+    });
+    await check('MISSING_IDENTITY_FAILURE_HAS_ACTIONABLE_SAFE_DIAGNOSTICS',async()=>{
+      scenario='missing-handle';
+      const history=new SessionHistory(path.join(data,'missing-identity-diagnostics'),'0.3.139');
+      const login=value(fakeVault(),history),id=randomUUID();
+      assert.ok(await login.connect(id,parent,true,{hideHangar:true}));
+      assert.equal(await login.close(id),'missing-handle');
+      const entries=history.entries();
+      for(const event of ['identity-dom-missing','identity-check-start','identity-response-missing','save-missing-handle']){
+        assert.ok(entries.some(row=>row.event===event),'Missing failure detail: '+event);
+      }
+      assert.equal(entries.filter(row=>row.event==='identity-check-start').length,1,'Diagnosis must not cause repeated requests');
+      assert.doesNotMatch(JSON.stringify(entries),/SYNTHETIC_|Rsi-Token/);
+      noPresentation();
+    });
+    await check('FRESH_IDENTITY_CANNOT_REPLACE_A_DIFFERENT_OR_CONFLICTING_OWNER', async () => {
+      for(const fixture of ['fresh-wrong-handle','conflicting-fresh-handle'] as const){
+        scenario=fixture;
+        const login=value(),id=randomUUID();
+        const result=await login.connect(id,parent,true,{hideHangar:true});
+        assert.equal(result.document.account.identityKind,'manual-reference');
+        assert.equal(await login.close(id),'missing-handle');
+      }
+      assert.equal(saves.length,0);
+      noPresentation();
+    });
+    await check('SIGN_IN_HANDOFF_READS_DOM_WITH_A_STALLED_RESOURCE', async () => {
+      scenario='stalled-resource';
+      const login=value(fakeVault([])),id=randomUUID();
+      let finished=false;
+      const task=outcome(login.connect(id,parent,true,{hideHangar:true})).then(result=>{finished=true;return result;});
+      try {
+        await until(()=>native.created[0]?.win.webContents.getURL()===loginUrl,'SIGN_IN_NOT_OPEN');
+        const win=native.created[0]!.win;
+        await win.webContents.session.cookies.set({url:loginUrl,name:cookie().name,value:'SYNTHETIC_HANDOFF_ONLY',secure:true,httpOnly:true,path:'/'});
+        win.webContents.getURL=()=>'https://robertsspaceindustries.com/';
+        await until(()=>stalledDocumentReady && pendingResourceRequests>0,'HANDOFF_DOCUMENT_NOT_READY');
+        await wait(1800);
+        assert.equal(finished,true,'The sign-in handoff must not await an unfinished resource');
+        const result=await task;
+        assert.ifError(result.error);
+        assert.equal(result.result?.document.pledges.length,1);
+        assert.deepEqual(requests,[loginUrl,hangar]);
+        assert.equal(await login.close(id),'saved');
+      } finally {await login.close(id);await task;}
+    });
+    await check('INTERACTIVE_READY_HANGAR_OUTLASTS_RECOGNITION_TIMER', async () => {
+      const login=value(),id=randomUUID(),probe=login.probe.bind(login),timeout=globalThis.setTimeout;
+      globalThis.setTimeout=((callback:(...args:unknown[])=>void,delay?:number,...args:unknown[])=>timeout(callback,delay===60000?500:delay,...args)) as typeof setTimeout;
+      login.probe=async accountId=>{await wait(800);return probe(accountId);};
+      try {
+        const result=await login.connect(id,parent,true,{hideHangar:true});
+        assert.equal(result.document.pledges.length,1);
+        assert.equal(await login.close(id),'saved');
+      } finally {globalThis.setTimeout=timeout;await login.close(id);}
+    });
+    await check('INTERACTIVE_READS_DOM_WITH_A_STALLED_RESOURCE', async () => {
+      scenario = 'stalled-resource';
+      const login=value(),id=randomUUID();
+      let finished=false;
+      const task=outcome(login.connect(id,parent,true,{hideHangar:true})).then(result=>{finished=true;return result;});
+      try {
+        await until(()=>stalledDocumentReady && pendingResourceRequests>0,'STALLED_RESOURCE_DID_NOT_KEEP_NATIVE_LOAD_PENDING');
+        await wait(1800);
+        assert.equal(finished,true,'A ready hangar must be read before unrelated resources finish');
+        const result=await task;
+        assert.ifError(result.error);
+        assert.equal(result.result?.document.pledges.length,1);
+        assert.ok(saves.length>0,'The verified session must also be saved');
+      } finally {await login.close(id);await task;}
+      noPresentation();
+    });
+    await check('BACKGROUND_READS_DOM_WITH_A_STALLED_RESOURCE', async () => {
+      scenario='stalled-resource';
+      const login=value(),id=randomUUID();
+      let finished=false;
+      const task=outcome(login.resume(id,parent)).then(result=>{finished=true;return result;});
+      try {
+        await until(()=>stalledDocumentReady && pendingResourceRequests>0,'STALLED_BACKGROUND_RESOURCE_NOT_PENDING');
+        await wait(1800);
+        assert.equal(finished,true,'A background read must not wait for unrelated resources');
+        const result=await task;
+        assert.ifError(result.error);
+        assert.equal(result.result?.document.pledges.length,1);
+      } finally {await login.close(id);await task;}
+      noPresentation();
+    });
+    await check('INTERACTIVE_MALFORMED_HANGAR_STOPS_WAITING', async () => {
+      scenario = 'broken-hangar';
+      const login = value(), id = randomUUID(), timeout = globalThis.setTimeout;
+      let finished = false;
+      globalThis.setTimeout = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => timeout(callback, delay === 60000 ? 500 : delay, ...args)) as typeof setTimeout;
+      const task = outcome(login.connect(id, parent, true, {hideHangar:true})).then(result => {finished=true;return result;});
+      try {
+        await until(() => native.created[0]?.win.webContents.getURL() === hangar, 'MALFORMED_HANGAR_NOT_LOADED');
+        await wait(1400);
+        assert.equal(finished,true,'A loaded but unrecognized hangar must not wait forever');
+        const result=await task;
+        assert.equal(result.result,undefined);
+        assert.match(result.error?.message??'',/Hangar.*(?:Zeit|Sekunden)/);
+        assert.equal(requests.filter(url=>url===hangar).length,1,'No reload loop');
+      } finally { globalThis.setTimeout=timeout;await login.close(id);await task; }
     });
     await check('INTERACTIVE_CANCELS_AND_AWAITS_RESTORE', async () => {
       const login = value(), id = randomUUID(); loadGate = gate();

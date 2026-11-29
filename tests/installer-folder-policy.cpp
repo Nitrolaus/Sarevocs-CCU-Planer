@@ -75,6 +75,9 @@ int wmain(int argc,wchar_t** argv) {
               "previous release selects its exact 134 ownership manifest");
         check(installedFiles({previousProducts[9],L"0.3.135",L""}).data()==std::span<const KnownFile>(msi135).data(),
               "previous release selects its exact 135 ownership manifest");
+        check(installedFiles({previousProducts[13],L"0.3.139",L""}).data()==std::span<const KnownFile>(msi139).data(),
+              "139 upgrade selects its exact ownership manifest");
+        rejects([&]{installedFiles({previousProducts[13],L"0.3.138",L""});},"product 139 cannot borrow the 138 manifest");
         check(installedFiles({previousProducts[12],L"0.3.138",L""}).data()==std::span<const KnownFile>(msi138).data(),
               "138 upgrade selects its exact ownership manifest");
         rejects([&]{installedFiles({previousProducts[12],L"0.3.137",L""});},"product 138 cannot borrow the 137 manifest");

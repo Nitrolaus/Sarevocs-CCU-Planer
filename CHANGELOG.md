@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.3.140 · Alpha
+
+Die Hangarerkennung wartet nicht mehr auf das Ende aller Zusatzressourcen einer bereits lesbaren Seite. Eine nicht lesbare Hangarseite beendet die automatische Erkennung nach 60 Sekunden mit einer Erklärung; die eigentliche Anmeldung und das anschließende Lesen großer Hangars bleiben davon getrennt.
+
+Fehlt der RSI-Kontoname im angezeigten Dokument, kann eine frische Antwort der festen RSI-Hangarseite die Zuordnung bestätigen. Profilprüfung, unveränderte Anmeldemerkmale und die Ablehnung widersprüchlicher Identitäten bleiben Pflicht.
+
+Der vorhandene Bugreport enthält ausführlichere Prüfschritte, Laufzeiten sowie technische Start- und Profilkennungen ohne Kontonamen. Der begrenzte Verlauf bleibt über Neustarts erhalten; der Versand erfolgt weiterhin nach Vorschau als eine E-Mail mit Bugreport.txt.
+
 ## 0.3.139 · Alpha
 
 Bestätigte RSI-Anmeldungen werden unabhängig vom vollständigen Hangarabruf verschlüsselt gesichert und zurückgelesen. Erneuerte Anmeldemerkmale erhalten eine frische Kontoprüfung. Ein fehlgeschlagener Hangarabruf erhält den letzten gespeicherten Bestand, und ein Speicherfehler der Anmeldung verwirft keinen gültigen Hangar. Erkannte vorübergehende Netzwerkfehler werden einmal automatisch erneut geprüft. Die Diagnose unterscheidet zusätzliche Dateizugriffsfehler.
