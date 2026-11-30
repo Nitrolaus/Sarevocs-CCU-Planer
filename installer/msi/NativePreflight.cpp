@@ -47,6 +47,7 @@ constexpr const wchar_t* previousProducts[] = {
     L"{537B7E8B-5ABF-5E4E-8DAE-6CEE2CB445B6}",
     L"{E5782391-14C8-5DAC-8183-6A2FC1CA4376}",
     L"{00096F5B-6DEA-559E-8583-DA64BB066893}",
+    L"{84C9AB48-91A2-5DA1-8B19-FF7DA4D6FA24}",
 };
 
 void require(bool test, const wstring& reason) { if (!test) throw reason; }
@@ -265,6 +266,7 @@ MsiInstall upgradeSource(MSIHANDLE s) {
 }
 
 std::span<const KnownFile> installedFiles(const MsiInstall& installation) {
+    if(same(installation.code,previousProducts[14]) && installation.version==L"0.3.140") return msi140;
     if(same(installation.code,previousProducts[13]) && installation.version==L"0.3.139") return msi139;
     if(same(installation.code,previousProducts[12]) && installation.version==L"0.3.138") return msi138;
     if(same(installation.code,previousProducts[11]) && installation.version==L"0.3.137") return msi137;
@@ -291,6 +293,15 @@ std::span<const KnownFile> installedFiles(const MsiInstall& installation) {
     if(installation.version==L"0.3.119" && (same(installation.code,previousProducts[0]) || same(installation.code,previousProducts[1]))) return msi119;
     if(installation.version==L"0.3.120") return msi120;
     throw wstring(L"Unerwartete installierte Programmversion.");
+}
+
+wstring migrationDirectory(const wstring& root,const wstring& oldRoot,bool legacy,bool keepLegacy) {
+    // Only CAB migration owns a second file-removal directory. MSI upgrades
+    // remove the old product in their own transaction, not through this directory.
+    return legacy && !keepLegacy ? oldRoot : root;
+}
+void verifyMigrationDirectory(const wstring& root,const wstring& oldRoot,bool legacy,bool keepLegacy,const wstring& actual) {
+    require(same(migrationDirectory(root,oldRoot,legacy,keepLegacy),trimSlash(actual)),L"Unexpected MSI migration source.");
 }
 
 void prepareUi(MSIHANDLE s) {
@@ -368,7 +379,7 @@ void resolveRoot(MSIHANDLE s) {
     setProperty(s,L"CcuLegacyMoved",moving?L"1":L"");
     setProperty(s,L"CcuLegacyKeepFiles",keepLegacy?L"1":L"");
     setProperty(s,L"CcuOldNormalizedRoot",(arp||!msi.root.empty())?previous:root);
-    setProperty(s,L"CcuLegacyRoot",(arp&&!keepLegacy?previous:root)+L"\\");
+    setProperty(s,L"CcuLegacyRoot",migrationDirectory(root,previous,static_cast<bool>(arp),keepLegacy)+L"\\");
     setProperty(s,L"CcuNormalizedRoot",root);
     setProperty(s,L"CcuRoot",root+L"\\");
     setProperty(s,L"ARPINSTALLLOCATION",root);
@@ -551,7 +562,7 @@ void verifyOwnership(MSIHANDLE s) {
     const bool msiUpgrade=!previousMsi.root.empty();
     require(!keepLegacy || (legacy && moving),L"Unexpected request to retain legacy files.");
     require(same(root,trimSlash(property(s,L"CcuRoot",true))),L"Unexpected MSI target.");
-    require(same(keepLegacy?root:oldRoot,trimSlash(property(s,L"CcuLegacyRoot",true))),L"Unexpected MSI migration source.");
+    verifyMigrationDirectory(root,oldRoot,legacy,keepLegacy,property(s,L"CcuLegacyRoot",true));
     wstring desktop=folder(FOLDERID_Desktop,token.get()),menu=(fs::path(folder(FOLDERID_Programs,token.get()))/L"Sarevoc").wstring();
     require(same(desktop,trimSlash(property(s,L"DesktopFolder",true))) && same(menu,trimSlash(property(s,L"CcuMenu",true))),
         L"Unexpected MSI shortcut directory.");

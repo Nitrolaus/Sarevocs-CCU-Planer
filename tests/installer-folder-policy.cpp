@@ -47,6 +47,17 @@ int wmain(int argc,wchar_t** argv) {
         require(area.wstring().find(L"\\work\\temp\\")!=wstring::npos && !fs::exists(area),L"Fixture must be a new workspace temporary directory");
         fs::create_directories(area);
         auto token=effectiveToken();
+        const wstring oldFolder=L"C:\\Previous Planner",chosenFolder=L"F:\\Chosen Planner",foreignFolder=L"D:\\Foreign";
+        verifyMigrationDirectory(chosenFolder,oldFolder,false,false,chosenFolder+L"\\");
+        check(true,"MSI folder change validates its new target, not CAB removal source");
+        verifyMigrationDirectory(oldFolder,oldFolder,false,false,oldFolder);
+        verifyMigrationDirectory(chosenFolder,oldFolder,true,false,oldFolder);
+        check(true,"same-folder MSI and CAB migration keep their separate ownership rules");
+        verifyMigrationDirectory(chosenFolder,oldFolder,true,true,chosenFolder);
+        check(true,"retained legacy CAB files do not become a removal target");
+        rejects([&]{verifyMigrationDirectory(chosenFolder,oldFolder,false,false,oldFolder);},"MSI cannot redirect legacy removal to its old program folder");
+        rejects([&]{verifyMigrationDirectory(chosenFolder,oldFolder,true,false,chosenFolder);},"CAB cleanup cannot substitute the new folder for the old folder");
+        rejects([&]{verifyMigrationDirectory(chosenFolder,oldFolder,false,false,foreignFolder);},"foreign migration directory remains rejected");
         const auto first=area/L"SharedOne",second=area/L"SharedTwo";
         sharedDirectory(first);sharedDirectory(second);
         rejects([&]{verifyTree(first,token.get());},"shared write permissions detected");
@@ -75,6 +86,8 @@ int wmain(int argc,wchar_t** argv) {
               "previous release selects its exact 134 ownership manifest");
         check(installedFiles({previousProducts[9],L"0.3.135",L""}).data()==std::span<const KnownFile>(msi135).data(),
               "previous release selects its exact 135 ownership manifest");
+        check(installedFiles({previousProducts[14],L"0.3.140",L""}).data()==std::span<const KnownFile>(msi140).data(),"140 selects its exact ownership manifest");
+        rejects([&]{installedFiles({previousProducts[14],L"0.3.139",L""});},"product 140 cannot borrow the 139 manifest");
         check(installedFiles({previousProducts[13],L"0.3.139",L""}).data()==std::span<const KnownFile>(msi139).data(),
               "139 upgrade selects its exact ownership manifest");
         rejects([&]{installedFiles({previousProducts[13],L"0.3.138",L""});},"product 139 cannot borrow the 138 manifest");

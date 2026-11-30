@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.3.141 · Alpha
+
+MSI-Updates können wieder in einen anderen eigenen Programmordner wechseln. Die Vorabprüfung verwechselt den gewählten Zielordner nicht mehr mit dem ausschließlich für alte EXE-/CAB-Installationen vorgesehenen Löschordner. Die alte MSI wird weiterhin innerhalb der Windows-Installer-Transaktion entfernt und bei Abbruch zurückgesichert.
+
+Die freie Ordnerwahl erteilt keine fehlenden Windows-Schreibrechte. Ein durch Windows geschützter Zielordner benötigt weiterhin die passende Administratorberechtigung. Profile, Hangar und gespeicherte RSI-Sitzung bleiben getrennt im Benutzerprofil.
+
 ## 0.3.140 · Alpha
 
 Die Hangarerkennung wartet nicht mehr auf das Ende aller Zusatzressourcen einer bereits lesbaren Seite. Eine nicht lesbare Hangarseite beendet die automatische Erkennung nach 60 Sekunden mit einer Erklärung; die eigentliche Anmeldung und das anschließende Lesen großer Hangars bleiben davon getrennt.
