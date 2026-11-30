@@ -2,7 +2,10 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="$(var.ProductCode)" Name="Sarevoc´s CCU Planer"
            Codepage="65001" Manufacturer="Sarevoc" Language="1031" Version="$(var.ProductVersion)" UpgradeCode="{6458FCD5-BD95-42AB-86D7-9C136FA4439D}">
-    <Package SummaryCodepage="1252" Description="Sarevocs CCU Planer" Comments="Sarevocs CCU Planer $(var.ProductVersion)" InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64"/>
+    <!-- ALLUSERS stays unset: retain per-user identity and upgrade context.
+         Omitting InstallScope is intentional: perUser forces limited privileges
+         in WiX 3 even when InstallPrivileges is elevated. Let Windows request UAC. -->
+    <Package SummaryCodepage="1252" Description="Sarevocs CCU Planer" Comments="Sarevocs CCU Planer $(var.ProductVersion)" InstallerVersion="500" Compressed="yes" InstallPrivileges="elevated" Platform="x64"/>
     <MajorUpgrade Schedule="afterInstallInitialize" MigrateFeatures="no"
                   DowngradeErrorMessage="Eine neuere Version des CCU-Planers ist bereits installiert."/>
     <MediaTemplate EmbedCab="yes" CompressionLevel="mszip"/>

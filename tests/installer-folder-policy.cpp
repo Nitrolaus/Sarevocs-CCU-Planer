@@ -71,6 +71,13 @@ int wmain(int argc,wchar_t** argv) {
         require(opened==ERROR_SUCCESS,L"Cannot open read-only MSI fixture: "+std::to_wstring(opened));
         PMSIHANDLE session=raw;
         check(property(session,L"ProductVersion")==currentMsiVersion,"MSI version matches the compiled ownership manifest");
+        MSIHANDLE rawSummary=0;
+        require(MsiGetSummaryInformationW(0,msiPath.c_str(),0,&rawSummary)==ERROR_SUCCESS,L"Cannot read MSI privilege metadata");
+        PMSIHANDLE summary=rawSummary;
+        UINT summaryType=0;INT wordCount=0;FILETIME summaryTime{};wchar_t unused=0;DWORD unusedSize=0;
+        require(MsiSummaryInfoGetPropertyW(summary,15,&summaryType,&wordCount,&summaryTime,&unused,&unusedSize)==ERROR_SUCCESS && summaryType==VT_I4,L"Invalid MSI privilege metadata");
+        check((wordCount&8)==0,"MSI no longer suppresses the native Windows elevation request");
+        check(property(session,L"ALLUSERS").empty(),"native elevation retains the existing per-user installation context");
         check(!same(property(session,L"ProductCode"),previousProducts[3]),"new release uses a different ProductCode from the minor-update family");
         check(actionSequence(session,L"InstallInitialize")<actionSequence(session,L"RemoveExistingProducts") &&
               actionSequence(session,L"RemoveExistingProducts")<actionSequence(session,L"ProcessComponents"),
@@ -86,6 +93,8 @@ int wmain(int argc,wchar_t** argv) {
               "previous release selects its exact 134 ownership manifest");
         check(installedFiles({previousProducts[9],L"0.3.135",L""}).data()==std::span<const KnownFile>(msi135).data(),
               "previous release selects its exact 135 ownership manifest");
+        check(installedFiles({previousProducts[15],L"0.3.141",L""}).data()==std::span<const KnownFile>(msi141).data(),"141 selects its exact ownership manifest");
+        rejects([&]{installedFiles({previousProducts[15],L"0.3.140",L""});},"product 141 cannot borrow the 140 manifest");
         check(installedFiles({previousProducts[14],L"0.3.140",L""}).data()==std::span<const KnownFile>(msi140).data(),"140 selects its exact ownership manifest");
         rejects([&]{installedFiles({previousProducts[14],L"0.3.139",L""});},"product 140 cannot borrow the 139 manifest");
         check(installedFiles({previousProducts[13],L"0.3.139",L""}).data()==std::span<const KnownFile>(msi139).data(),

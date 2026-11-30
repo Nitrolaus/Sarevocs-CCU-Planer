@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.3.142 · Alpha
+
+Das MSI erlaubt die normale Windows-UAC-Freigabe für geschützte Programmordner. Der bisherige WiX-Schalter, der die Erhöhung ausdrücklich unterdrückte, ist entfernt. Die Installation bleibt demselben Windows-Benutzer zugeordnet; die Registrierung wird nicht pauschal auf alle Benutzer umgestellt. Installation, Reparatur und Deinstallation zeigen das Windows-Schild, solange der Vorgang noch nicht erhöht läuft.
+
+Der Planer erhält keine dauerhaften Administratorrechte. Profile, Hangar und verschlüsselte RSI-Sitzung bleiben im getrennten Benutzerprofil; Ordnerrechte und Windows-Sicherheitsrichtlinien werden nicht verändert. Der MSI-Ordnerwechselfix aus 0.3.141 bleibt enthalten.
+
 ## 0.3.141 · Alpha
 
 MSI-Updates können wieder in einen anderen eigenen Programmordner wechseln. Die Vorabprüfung verwechselt den gewählten Zielordner nicht mehr mit dem ausschließlich für alte EXE-/CAB-Installationen vorgesehenen Löschordner. Die alte MSI wird weiterhin innerhalb der Windows-Installer-Transaktion entfernt und bei Abbruch zurückgesichert.
