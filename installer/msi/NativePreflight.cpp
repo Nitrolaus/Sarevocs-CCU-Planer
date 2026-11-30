@@ -49,6 +49,7 @@ constexpr const wchar_t* previousProducts[] = {
     L"{00096F5B-6DEA-559E-8583-DA64BB066893}",
     L"{84C9AB48-91A2-5DA1-8B19-FF7DA4D6FA24}",
     L"{948F4E8B-1470-5BF6-8E93-AF11E91F0B8D}",
+    L"{F979B640-1B00-5D64-8939-A258D8984A43}",
 };
 
 void require(bool test, const wstring& reason) { if (!test) throw reason; }
@@ -267,6 +268,7 @@ MsiInstall upgradeSource(MSIHANDLE s) {
 }
 
 std::span<const KnownFile> installedFiles(const MsiInstall& installation) {
+    if(same(installation.code,previousProducts[16]) && installation.version==L"0.3.142") return msi142;
     if(same(installation.code,previousProducts[15]) && installation.version==L"0.3.141") return msi141;
     if(same(installation.code,previousProducts[14]) && installation.version==L"0.3.140") return msi140;
     if(same(installation.code,previousProducts[13]) && installation.version==L"0.3.139") return msi139;
@@ -553,6 +555,96 @@ void checkPlannerBeforeUpdate(MSIHANDLE s) {
         L"Klicke unten rechts im Windows-Infobereich mit der rechten Maustaste auf das Planer-Symbol und wähle „Beenden“. Das X kann den Planer im Hintergrund weiterlaufen lassen.");
 }
 
+// Open existing objects with the rights the MSI needs. OPEN_EXISTING never
+// creates or changes a file, directory, DACL or owner. Sharing/IO failures are
+// reported as errors instead of being mistaken for a need for administrator rights.
+bool callerCanOpen(const fs::path& path,DWORD rights) {
+    HANDLE raw=CreateFileW(path.c_str(),rights,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(raw==INVALID_HANDLE_VALUE) {
+        const auto error=GetLastError();
+        if(error==ERROR_ACCESS_DENIED || error==ERROR_PRIVILEGE_NOT_HELD) return false;
+        throw wstring(L"Der Schreibzugriff konnte nicht geprüft werden. Schließe Programme, die diese Datei verwenden: ")+path.wstring();
+    }
+    Handle guard(raw);
+    return true;
+}
+bool callerCanReplace(const fs::path& path) {
+    const DWORD attr=attributes(path.wstring());
+    require(attr!=INVALID_FILE_ATTRIBUTES && !(attr&FILE_ATTRIBUTE_REPARSE_POINT),L"Verknüpfte oder nicht lesbare Installationsdatei: "+path.wstring());
+    const DWORD write=(attr&FILE_ATTRIBUTE_DIRECTORY)?FILE_ADD_FILE|FILE_ADD_SUBDIRECTORY:FILE_WRITE_DATA|FILE_WRITE_ATTRIBUTES;
+    return callerCanOpen(path,write) && (callerCanOpen(path,DELETE) || callerCanOpen(path.parent_path(),FILE_DELETE_CHILD));
+}
+bool callerCanInstallTree(const fs::path& root) {
+    fs::path existing=root;
+    while(attributes(existing.wstring())==INVALID_FILE_ATTRIBUTES) {
+        const auto parent=existing.parent_path();
+        require(!parent.empty() && parent!=existing,L"Der Programmordner ist nicht erreichbar.");
+        existing=parent;
+    }
+    const DWORD attr=attributes(existing.wstring());
+    require((attr&FILE_ATTRIBUTE_DIRECTORY) && !(attr&FILE_ATTRIBUTE_REPARSE_POINT),L"Der Programmordner muss ein echter lokaler Ordner sein.");
+    if(existing!=root) return callerCanOpen(existing,FILE_ADD_SUBDIRECTORY);
+    if(!callerCanOpen(root,FILE_ADD_FILE|FILE_ADD_SUBDIRECTORY)) return false;
+    std::error_code error;
+    fs::recursive_directory_iterator files(root,fs::directory_options::none,error),end;
+    if(error==std::errc::permission_denied) return false;
+    require(!error,L"Die Installationsdateien konnten nicht geprüft werden.");
+    for(;files!=end;files.increment(error)) {
+        if(error==std::errc::permission_denied) return false;
+        require(!error,L"Die Installationsdateien konnten nicht geprüft werden.");
+        if(!callerCanReplace(files->path())) return false;
+    }
+    if(error==std::errc::permission_denied) return false;
+    require(!error,L"Die Installationsdateien konnten nicht geprüft werden.");
+    return true;
+}
+bool callerCanPlaceFile(const fs::path& file) {
+    if(attributes(file.wstring())!=INVALID_FILE_ATTRIBUTES) return callerCanReplace(file);
+    auto parent=file.parent_path();
+    while(attributes(parent.wstring())==INVALID_FILE_ATTRIBUTES) {
+        const auto next=parent.parent_path();
+        require(!next.empty() && next!=parent,L"Der Verknüpfungsordner ist nicht erreichbar.");
+        parent=next;
+    }
+    const auto attr=attributes(parent.wstring());
+    require((attr&FILE_ATTRIBUTE_DIRECTORY) && !(attr&FILE_ATTRIBUTE_REPARSE_POINT),L"Der Verknüpfungsordner muss ein echter Ordner sein.");
+    return callerCanOpen(parent,parent==file.parent_path()?FILE_ADD_FILE:FILE_ADD_SUBDIRECTORY);
+}
+void configurePrivileges(MSIHANDLE s) {
+    require(property(s,L"ALLUSERS").empty() || (property(s,L"ALLUSERS")==L"2" && property(s,L"MSIINSTALLPERUSER")==L"1"),
+        L"Die Installation muss deinem Windows-Benutzer zugeordnet bleiben.");
+    auto token=effectiveToken();
+    const bool installed=!property(s,L"Installed").empty();
+    const auto msi=installed?registeredMsi(property(s,L"ProductCode"),markerGuid):upgradeSource(s);
+    HKEY current=nullptr;
+    require(RegOpenCurrentUser(KEY_READ,&current)==ERROR_SUCCESS,L"Die Windows-Benutzereinstellungen sind nicht lesbar.");
+    Key user(current),arp=openKey(current,legacyArp);
+    const wstring previous=msi.root.empty()?readString(arp.get(),L"InstallLocation"):msi.root;
+    wstring target=property(s,L"CCUINSTALLDIR");
+    if(target.empty()) target=previous.empty()?suggestedFolder(token.get()):previous;
+    target=canonical(target,token.get());
+    bool needed=!callerCanInstallTree(target);
+    if(!previous.empty() && !same(previous,target)) {
+        const auto old=canonical(previous,token.get());
+        const bool keptLegacy=arp && unsafeLegacyFolder(old,token.get());
+        if(!keptLegacy && !callerCanInstallTree(old)) needed=true;
+    }
+    for(const auto id:{&FOLDERID_Desktop,&FOLDERID_Programs}) {
+        const fs::path directory=folder(*id,token.get());
+        const fs::path link=(id==&FOLDERID_Programs?directory/L"Sarevoc":directory)/linkName;
+        if(!callerCanPlaceFile(link)) needed=true;
+    }
+    setProperty(s,L"ALLUSERS",needed?L"":L"2");
+    setProperty(s,L"MSIINSTALLPERUSER",needed?L"":L"1");
+    MSIHANDLE record=MsiCreateRecord(1);
+    if(record) {
+        MsiRecordSetStringW(record,0,L"CCU privilege selection: [1]");
+        MsiRecordSetStringW(record,1,needed?L"native per-user UAC required for file access":L"per-user file access available; no elevation requested");
+        MsiProcessMessage(s,INSTALLMESSAGE_INFO,record);MsiCloseHandle(record);
+    }
+}
+
 void verifyOwnership(MSIHANDLE s) {
     auto token=effectiveToken();
     wstring root=property(s,L"CcuNormalizedRoot");
@@ -633,3 +725,4 @@ extern "C" __declspec(dllexport) UINT __stdcall ResolveCcuRoot(MSIHANDLE s) {ret
 extern "C" __declspec(dllexport) UINT __stdcall VerifyCcuOwnership(MSIHANDLE s) {return run(s,verifyOwnership);}
 extern "C" __declspec(dllexport) UINT __stdcall PrepareCcuUi(MSIHANDLE s) {return run(s,prepareUi);}
 extern "C" __declspec(dllexport) UINT __stdcall CheckCcuPlanner(MSIHANDLE s) {return run(s,checkPlannerBeforeUpdate);}
+extern "C" __declspec(dllexport) UINT __stdcall ConfigureCcuPrivileges(MSIHANDLE s) {return run(s,configurePrivileges);}

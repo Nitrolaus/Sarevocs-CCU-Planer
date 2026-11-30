@@ -2,10 +2,12 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="$(var.ProductCode)" Name="Sarevoc´s CCU Planer"
            Codepage="65001" Manufacturer="Sarevoc" Language="1031" Version="$(var.ProductVersion)" UpgradeCode="{6458FCD5-BD95-42AB-86D7-9C136FA4439D}">
-    <!-- ALLUSERS stays unset: retain per-user identity and upgrade context.
-         Omitting InstallScope is intentional: perUser forces limited privileges
-         in WiX 3 even when InstallPrivileges is elevated. Let Windows request UAC. -->
+    <!-- Start explicitly per-user without elevation. Full UI requests native
+         per-user elevation only when the caller cannot perform the file work.
+         Neither path selects a per-machine installation or a different user. -->
     <Package SummaryCodepage="1252" Description="Sarevocs CCU Planer" Comments="Sarevocs CCU Planer $(var.ProductVersion)" InstallerVersion="500" Compressed="yes" InstallPrivileges="elevated" Platform="x64"/>
+    <Property Id="ALLUSERS" Value="2" Secure="yes"/>
+    <Property Id="MSIINSTALLPERUSER" Value="1" Secure="yes"/>
     <MajorUpgrade Schedule="afterInstallInitialize" MigrateFeatures="no"
                   DowngradeErrorMessage="Eine neuere Version des CCU-Planers ist bereits installiert."/>
     <MediaTemplate EmbedCab="yes" CompressionLevel="mszip"/>
@@ -54,11 +56,13 @@
     <CustomAction Id="VerifyCcuOwnership" BinaryKey="PreflightCA" DllEntry="VerifyCcuOwnership" Execute="immediate" Return="check"/>
     <CustomAction Id="PrepareCcuUi" BinaryKey="PreflightCA" DllEntry="PrepareCcuUi" Execute="immediate" Return="check"/>
     <CustomAction Id="CheckCcuPlanner" BinaryKey="PreflightCA" DllEntry="CheckCcuPlanner" Execute="immediate" Return="check"/>
+    <CustomAction Id="ConfigureCcuPrivileges" BinaryKey="PreflightCA" DllEntry="ConfigureCcuPrivileges" Execute="immediate" Return="check"/>
     <UIRef Id="CcuSetupUI"/>
     <InstallUISequence>
       <Custom Action="PrepareCcuUi" Before="CostInitialize">NOT Installed AND UILevel = 5</Custom>
-      <Show Dialog="CcuSetupDlg" Before="ProgressDlg">NOT Installed AND UILevel = 5</Show>
-      <Show Dialog="CcuMaintenanceDlg" After="CcuSetupDlg">Installed AND NOT RESUME AND NOT Preselected AND UILevel = 5 AND NOT REMOVE AND NOT REINSTALL</Show>
+      <Show Dialog="CcuSetupDlg" Sequence="1260">NOT Installed AND UILevel = 5</Show>
+      <Show Dialog="CcuMaintenanceDlg" Sequence="1270">Installed AND NOT RESUME AND NOT Preselected AND UILevel = 5 AND NOT REMOVE AND NOT REINSTALL</Show>
+      <Custom Action="ConfigureCcuPrivileges" Sequence="1280">UILevel = 5</Custom>
     </InstallUISequence>
     <InstallExecuteSequence>
       <Custom Action="ResolveCcuRoot" Before="CostInitialize">1</Custom>

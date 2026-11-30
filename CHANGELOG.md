@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.3.143 · Alpha
+
+Der interaktive MSI-Installer prüft die tatsächlich benötigten Schreib- und Ersetzungsrechte nach der Ordnerauswahl. Ein normal beschreibbarer Programmordner verwendet den ausdrücklichen Benutzerinstallationsmodus ohne pauschale UAC-Anforderung. Wenn der gewählte Ordner, die zu ersetzenden alten Programmdateien oder die Verknüpfungen erhöhte Rechte benötigen, fordert Windows seine normale Freigabe an. Beide Wege behalten dieselbe Benutzerzuordnung; der Installer ändert keine Ordnerrechte und startet den Planer nicht als Administrator.
+
+Beim Wechsel von 0.3.142 kann deren alter, von Windows gespeicherter Deinstaller einmalig noch eine UAC-Abfrage auslösen, auch in einem beschreibbaren Ordner. Die neue MSI kann diese alte Anforderung nicht rückwirkend ändern. Die ursprüngliche Windows-Installer-Datei wird nicht manipuliert. Die neue 0.3.143 beginnt bei ihrer eigenen normalen Wartung mit dem ausdrücklichen Benutzerinstallationsmodus.
+
+Die pauschalen Windows-Schilde der Version 0.3.142 entfallen. Dieselbe Rechteprüfung gilt beim Reparieren und Deinstallieren über die MSI. Profil, Hangar und verschlüsselte RSI-Sitzung bleiben getrennt im Windows-Benutzerprofil. Stille Installationen ohne interaktive Ordnerprüfung laufen mit den bereits erteilten Rechten des Aufrufers.
+
 ## 0.3.142 · Alpha
 
 Das MSI erlaubt die normale Windows-UAC-Freigabe für geschützte Programmordner. Der bisherige WiX-Schalter, der die Erhöhung ausdrücklich unterdrückte, ist entfernt. Die Installation bleibt demselben Windows-Benutzer zugeordnet; die Registrierung wird nicht pauschal auf alle Benutzer umgestellt. Installation, Reparatur und Deinstallation zeigen das Windows-Schild, solange der Vorgang noch nicht erhöht läuft.

@@ -21,13 +21,22 @@ void rejects(const std::function<void()>& operation,const char* label) {
     try {operation();} catch(const wstring&){failed=true;} catch(const UnsafeFolderPermissions&){failed=true;}
     check(failed,label);
 }
-int actionSequence(MSIHANDLE session,const wchar_t* action) {
+int actionSequence(MSIHANDLE session,const wchar_t* action,bool ui=false) {
     PMSIHANDLE db=MsiGetActiveDatabase(session);MSIHANDLE raw=0;
-    require(MsiDatabaseOpenViewW(db,L"SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ?",&raw)==ERROR_SUCCESS,L"Cannot inspect action sequence");
+    require(MsiDatabaseOpenViewW(db,ui?L"SELECT `Sequence` FROM `InstallUISequence` WHERE `Action` = ?":L"SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ?",&raw)==ERROR_SUCCESS,L"Cannot inspect action sequence");
     PMSIHANDLE view=raw;PMSIHANDLE params=MsiCreateRecord(1);
     require(MsiRecordSetStringW(params,1,action)==ERROR_SUCCESS && MsiViewExecute(view,params)==ERROR_SUCCESS,L"Cannot query action sequence");
     raw=0;require(MsiViewFetch(view,&raw)==ERROR_SUCCESS,L"Missing MSI action");PMSIHANDLE row=raw;
     return MsiRecordGetInteger(row,1);
+}
+wstring authoredProperty(MSIHANDLE session,const wchar_t* name) {
+    PMSIHANDLE db=MsiGetActiveDatabase(session);MSIHANDLE raw=0;
+    require(MsiDatabaseOpenViewW(db,L"SELECT `Value` FROM `Property` WHERE `Property` = ?",&raw)==ERROR_SUCCESS,L"Cannot inspect property defaults");
+    PMSIHANDLE view=raw,params=MsiCreateRecord(1);
+    require(MsiRecordSetStringW(params,1,name)==ERROR_SUCCESS && MsiViewExecute(view,params)==ERROR_SUCCESS,L"Cannot read property default");
+    raw=0;require(MsiViewFetch(view,&raw)==ERROR_SUCCESS,L"Missing property default");PMSIHANDLE row=raw;
+    wchar_t value[128]{};DWORD size=128;
+    require(MsiRecordGetStringW(row,1,value,&size)==ERROR_SUCCESS,L"Cannot read property value");return value;
 }
 void sharedDirectory(const fs::path& path) {
     fs::create_directories(path);
@@ -63,6 +72,23 @@ int wmain(int argc,wchar_t** argv) {
         rejects([&]{verifyTree(first,token.get());},"shared write permissions detected");
         verifyTree(first,token.get(),true);
         check(true,"explicit shared-folder mode still completes structural validation");
+        const auto missing=first/L"NotCreated"/L"Planner";
+        check(callerCanInstallTree(missing) && !fs::exists(missing),"writable target is detected without creating a test directory");
+        const auto denied=area/L"DeniedCreation";
+        fs::create_directory(denied);
+        PSECURITY_DESCRIPTOR deniedRaw=nullptr;
+        require(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;0x2;;;WD)(A;OICI;FA;;;WD)",SDDL_REVISION_1,&deniedRaw,nullptr)!=FALSE,L"Denied fixture descriptor");
+        Local deniedDescriptor(deniedRaw);BOOL deniedPresent=FALSE,deniedDefault=FALSE;PACL deniedAcl=nullptr;
+        require(GetSecurityDescriptorDacl(deniedRaw,&deniedPresent,&deniedAcl,&deniedDefault)!=FALSE && deniedPresent,L"Denied fixture ACL");
+        require(SetNamedSecurityInfoW(const_cast<wchar_t*>(denied.c_str()),SE_FILE_OBJECT,DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,nullptr,nullptr,deniedAcl,nullptr)==ERROR_SUCCESS,L"Denied fixture ACL write");
+        check(!callerCanInstallTree(denied),"actual denied file creation requests elevation even when a folder exists");
+        const auto probeFile=first/L"access-only.txt";
+        {std::ofstream output(probeFile);output<<"unchanged";}
+        check(callerCanReplace(probeFile) && fs::file_size(probeFile)==9,"replacement-rights probe does not change file contents");
+        HANDLE busy=CreateFileW(probeFile.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        require(busy!=INVALID_HANDLE_VALUE,L"Exclusive fixture handle");
+        {Handle busyGuard(busy);rejects([&]{callerCanReplace(probeFile);},"a sharing violation is an error, not an administrator request");}
+        fs::remove(probeFile);
 
         MsiSetInternalUI(INSTALLUILEVEL_NONE,nullptr);
         MSIHANDLE raw=0;
@@ -77,7 +103,14 @@ int wmain(int argc,wchar_t** argv) {
         UINT summaryType=0;INT wordCount=0;FILETIME summaryTime{};wchar_t unused=0;DWORD unusedSize=0;
         require(MsiSummaryInfoGetPropertyW(summary,15,&summaryType,&wordCount,&summaryTime,&unused,&unusedSize)==ERROR_SUCCESS && summaryType==VT_I4,L"Invalid MSI privilege metadata");
         check((wordCount&8)==0,"MSI no longer suppresses the native Windows elevation request");
-        check(property(session,L"ALLUSERS").empty(),"native elevation retains the existing per-user installation context");
+        check(authoredProperty(session,L"ALLUSERS")==L"2" && authoredProperty(session,L"MSIINSTALLPERUSER")==L"1","package authors explicit per-user mode without elevation");
+        check(property(session,L"ALLUSERS").empty() && property(session,L"MSIINSTALLPERUSER")==L"1","Windows normalizes dual-purpose defaults to the per-user context");
+        check(actionSequence(session,L"CostFinalize",true)<actionSequence(session,L"CcuSetupDlg",true) &&
+              actionSequence(session,L"CcuSetupDlg",true)<actionSequence(session,L"CcuMaintenanceDlg",true) &&
+              actionSequence(session,L"CcuMaintenanceDlg",true)<actionSequence(session,L"ConfigureCcuPrivileges",true) &&
+              actionSequence(session,L"ConfigureCcuPrivileges",true)<actionSequence(session,L"ProgressDlg",true) &&
+              actionSequence(session,L"ProgressDlg",true)<actionSequence(session,L"ExecuteAction",true),
+              "privilege selection follows both folder and maintenance choices before executing the transaction");
         check(!same(property(session,L"ProductCode"),previousProducts[3]),"new release uses a different ProductCode from the minor-update family");
         check(actionSequence(session,L"InstallInitialize")<actionSequence(session,L"RemoveExistingProducts") &&
               actionSequence(session,L"RemoveExistingProducts")<actionSequence(session,L"ProcessComponents"),
@@ -93,6 +126,8 @@ int wmain(int argc,wchar_t** argv) {
               "previous release selects its exact 134 ownership manifest");
         check(installedFiles({previousProducts[9],L"0.3.135",L""}).data()==std::span<const KnownFile>(msi135).data(),
               "previous release selects its exact 135 ownership manifest");
+        check(installedFiles({previousProducts[16],L"0.3.142",L""}).data()==std::span<const KnownFile>(msi142).data(),"142 selects its exact ownership manifest");
+        rejects([&]{installedFiles({previousProducts[16],L"0.3.141",L""});},"product 142 cannot borrow the 141 manifest");
         check(installedFiles({previousProducts[15],L"0.3.141",L""}).data()==std::span<const KnownFile>(msi141).data(),"141 selects its exact ownership manifest");
         rejects([&]{installedFiles({previousProducts[15],L"0.3.140",L""});},"product 141 cannot borrow the 140 manifest");
         check(installedFiles({previousProducts[14],L"0.3.140",L""}).data()==std::span<const KnownFile>(msi140).data(),"140 selects its exact ownership manifest");

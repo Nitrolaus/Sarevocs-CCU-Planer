@@ -41,7 +41,7 @@
         <Control Id="Cancel" Type="PushButton" X="232" Y="265" Width="67" Height="20" Cancel="yes" Text="Abbrechen">
           <Publish Event="EndDialog" Value="Exit">1</Publish>
         </Control>
-        <Control Id="Install" Type="PushButton" X="307" Y="265" Width="102" Height="20" Default="yes" Disabled="yes" ElevationShield="yes" Text="[CcuUiButton]">
+        <Control Id="Install" Type="PushButton" X="307" Y="265" Width="102" Height="20" Default="yes" Disabled="yes" Text="[CcuUiButton]">
           <Condition Action="enable">CCUACCEPTTERMS = "1"</Condition>
           <Condition Action="disable">NOT (CCUACCEPTTERMS = "1")</Condition>
           <Publish Event="SetTargetPath" Value="CcuRoot" Order="1">CCUACCEPTTERMS = "1"</Publish>
@@ -71,12 +71,12 @@
         <Control Id="Cancel" Type="PushButton" X="17" Y="155" Width="88" Height="21" Cancel="yes" Text="Abbrechen">
           <Publish Event="EndDialog" Value="Exit">1</Publish>
         </Control>
-        <Control Id="Repair" Type="PushButton" X="216" Y="155" Width="88" Height="21" Default="yes" ElevationShield="yes" Text="Reparieren">
+        <Control Id="Repair" Type="PushButton" X="216" Y="155" Width="88" Height="21" Default="yes" Text="Reparieren">
           <Publish Property="REINSTALL" Value="ALL" Order="1">1</Publish>
           <Publish Property="REINSTALLMODE" Value="vamus" Order="2">1</Publish>
           <Publish Event="EndDialog" Value="Return" Order="3">1</Publish>
         </Control>
-        <Control Id="Remove" Type="PushButton" X="312" Y="155" Width="97" Height="21" ElevationShield="yes" Text="Deinstallieren">
+        <Control Id="Remove" Type="PushButton" X="312" Y="155" Width="97" Height="21" Text="Deinstallieren">
           <Publish Property="REMOVE" Value="ALL" Order="1">1</Publish>
           <Publish Event="EndDialog" Value="Return" Order="2">1</Publish>
         </Control>
