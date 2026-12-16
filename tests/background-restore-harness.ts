@@ -412,7 +412,7 @@ app.whenReady().then(async () => {
       assert.equal(new Set(entries.filter(row=>row.profile).map(row=>row.profile)).size,1);
       assert.equal(new Set(entries.map(row=>row.run)).size,2);
       const sent:string[]=[];
-      const reports=new SessionReports('0.3.139',()=>nextHistory.entries(),async text=>{sent.push(text);return 'submitted';},()=> 'ready',()=>[]);
+      const reports=new SessionReports('0.3.139',()=>nextHistory.entries(),async text=>{sent.push(text);return 'submitted';},()=>[]);
       const preview=reports.preview();
       assert.doesNotMatch(preview.text,/SYNTHETIC_|session[.]enc|synthetic-key/);assert.ok(!preview.text.includes(id));
       assert.equal((await reports.send(preview.id,'5791')).status,'submitted');assert.deepEqual(sent,[preview.text]);

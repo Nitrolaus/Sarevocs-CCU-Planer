@@ -22,7 +22,7 @@ export const sessionReportEnglish = {
   'Der Versand ist gerade nicht verfügbar. Du kannst den Bericht kopieren.': 'Sending is currently unavailable. You can copy the report.',
   'Es liegt keine Versandbestätigung vor. Du kannst den Bericht kopieren.': 'Sending has not been confirmed. You can copy the report.',
   'Die PIN stimmt nicht. Bitte gib die vier Ziffern erneut ein.': 'Incorrect PIN. Please enter the four digits again.',
-  'Bitte warte zehn Minuten, bevor du den Versand erneut versuchst.': 'Please wait ten minutes before trying again.',
+  'Die PIN wurde zu oft falsch eingegeben. Öffne den Bericht in zehn Minuten erneut.': 'Too many incorrect PIN attempts. Reopen the report in ten minutes.',
   'Diese Vorschau ist abgelaufen. Öffne den Bericht erneut.': 'This preview has expired. Reopen the report.',
   'Es läuft bereits ein Versand. Bitte warte einen Moment.': 'Another send is in progress. Please wait a moment.',
 };

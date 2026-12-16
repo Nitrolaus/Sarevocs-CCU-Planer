@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.3.144 · Alpha
+
+Nach einem Versandversuch kannst du sofort einen neuen Bugreport öffnen, prüfen und mit der Support-PIN senden. Das gilt auch nach einem Verbindungsfehler. Der Planer liest und schreibt dafür keinen Versandzeitstempel mehr. Jede Vorschau kann nur einmal versendet werden. Mehrfache falsche PIN-Eingaben und eine Begrenzung durch FormSubmit werden getrennt gemeldet.
+
 ## 0.3.143 · Alpha
 
 Der interaktive MSI-Installer prüft die tatsächlich benötigten Schreib- und Ersetzungsrechte nach der Ordnerauswahl. Ein normal beschreibbarer Programmordner verwendet den ausdrücklichen Benutzerinstallationsmodus ohne pauschale UAC-Anforderung. Wenn der gewählte Ordner, die zu ersetzenden alten Programmdateien oder die Verknüpfungen erhöhte Rechte benötigen, fordert Windows seine normale Freigabe an. Beide Wege behalten dieselbe Benutzerzuordnung; der Installer ändert keine Ordnerrechte und startet den Planer nicht als Administrator.

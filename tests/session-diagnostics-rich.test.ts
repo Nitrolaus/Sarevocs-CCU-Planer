@@ -14,7 +14,7 @@ test('one reviewed email contains correlated stages and excludes contaminated fi
    {...start,event:'identity-response-verified',run:'8765abcd',profile:'1234abcd5678',elapsedMs:24},
    {...start,event:'load-ready',run:canary,profile:canary,elapsedMs:canary}] as unknown as SessionHistoryEntry[];
  const sent:string[]=[];
- const service=new SessionReports('0.3.139',()=>rows,async body=>{sent.push(body);return 'submitted';},()=> 'ready',()=>[]);
+ const service=new SessionReports('0.3.139',()=>rows,async body=>{sent.push(body);return 'submitted';},()=>[]);
  const preview=service.preview();
  assert.match(preview.text,/Start 1234abcd/);assert.match(preview.text,/Start 8765abcd/);
  assert.match(preview.text,/Profil 1234abcd5678/);assert.match(preview.text,/Dauer 24 ms/);
@@ -30,7 +30,7 @@ test('a dense multi-start journal retains newest events within the single-mail b
  const rows=Array.from({length:MAX_SESSION_HISTORY_ENTRIES},(_,i)=>({...start,at:new Date(base+i).toISOString(),
    event:i===MAX_SESSION_HISTORY_ENTRIES-1?'quit-complete':'hangar-recognition-timeout',run:'1234abcd',profile:'1234abcd5678',elapsedMs:86_400_000} as SessionHistoryEntry));
  const lines=Array.from({length:48},(_,i)=>new Date(base-1000+i).toISOString()+'  request-blocked · rsi-service · xhr · protected-operation');
- const service=new SessionReports('0.3.139',()=>rows,async()=> 'submitted',()=> 'ready',()=>lines);
+ const service=new SessionReports('0.3.139',()=>rows,async()=> 'submitted',()=>lines);
  const before=[...lines],preview=service.preview();
  assert.ok(Buffer.byteLength(preview.text,'utf8')<=30_000);
  assert.match(preview.text,/Ältere Ereignisse/);assert.match(preview.text,/Sitzungsbereinigung beim Beenden abgeschlossen/);

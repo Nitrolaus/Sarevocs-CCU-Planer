@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { SessionReports, reserveMailAttempt } from '../src/diagnostics/session-report';
+import { SessionReports } from '../src/diagnostics/session-report';
 import { commandSchema } from '../src/main/commands';
 import { ConnectionDiagnostics } from '../src/diagnostics/connection';
 import { connectionLines } from '../src/diagnostics/technical-report';
@@ -14,7 +14,7 @@ test('the reviewed snapshot alone determines the body and the recipient', async 
   const rows = [{...start, cookie:'personal-example', user:'personal-example'}];
   const sent: string[] = [];
   let tech = 'Technik vor der Vorschau';
-  const reports = new SessionReports('0.3.137', () => rows, async body => { sent.push(body); return 'submitted'; }, () => 'ready', () => [tech]);
+  const reports = new SessionReports('0.3.137', () => rows, async body => { sent.push(body); return 'submitted'; }, () => [tech]);
   const preview = reports.preview();
   assert.equal(preview.recipient, 'ccubot@pm.me');
   assert.equal(preview.subject, 'CCU-Planer - Bugreport');
@@ -43,7 +43,7 @@ test('expired, superseded and concurrent sends never hand off another copy', asy
     count++;
     await new Promise<void>(resolve => { finish = resolve; });
     return 'cancelled';
-  }, () => 'ready', () => [], () => now);
+  }, () => [], () => now);
   const first = reports.preview(), second = reports.preview();
   assert.equal((await reports.send(first.id, pin)).status, 'expired');
   now += 600_000;
@@ -59,10 +59,10 @@ test('expired, superseded and concurrent sends never hand off another copy', asy
 test('five incorrect PINs throttle even a fresh preview', async () => {
   let now = 100;
   let calls = 0;
-  const service = new SessionReports('0.3.137', () => [], async () => { calls++; return 'unavailable'; }, () => 'ready', () => [], () => now);
+  const service = new SessionReports('0.3.137', () => [], async () => { calls++; return 'unavailable'; }, () => [], () => now);
   const token = service.preview().id;
   for (let i=0; i<5; i++) assert.equal((await service.send(token, '0000')).status, 'invalid-pin');
-  assert.equal((await service.send(service.preview().id, pin)).status, 'limited');
+  assert.equal((await service.send(service.preview().id, pin)).status, 'pin-limited');
   assert.equal(calls, 0);
   now += 600_001;
   assert.equal((await service.send(service.preview().id, pin)).status, 'unavailable');
@@ -86,18 +86,21 @@ test('the bug report rebuilds allowlisted fields from a contaminated diagnostic 
   } finally { fs.rmSync(dir, {recursive:true}); }
 });
 
-test('rate limit survives reopening; damaged storage fails closed', () => {
-  const root = path.resolve('work/temp');
-  fs.mkdirSync(root, {recursive:true});
-  const dir = fs.mkdtempSync(path.join(root, 'mail-reservation-'));
-  try {
-    const now = Date.now();
-    assert.equal(reserveMailAttempt(dir, now), 'ready');
-    assert.equal(reserveMailAttempt(dir, now+599999), 'limited');
-    assert.equal(reserveMailAttempt(dir, now+600000), 'ready');
-    const file = path.join(dir, 'letzter-diagnoseversand');
-    assert.equal(fs.readFileSync(file, 'ascii'), String(now+600000));
-    fs.writeFileSync(file, 'invalid');
-    assert.equal(reserveMailAttempt(dir, now+1200000), 'failed');
-  } finally { fs.rmSync(dir, {recursive:true}); }
+test('newly reviewed reports can follow immediately, including after a failure or restart', async () => {
+  const sent: string[] = [];
+  const create = () => new SessionReports('0.3.144', () => [], async body => {
+    sent.push(body);
+    if (sent.length === 2) throw new Error('offline');
+    return 'submitted';
+  }, () => [`Report ${sent.length + 1}`], () => 100);
+  const reports = create();
+  for (const [service, expected] of [[reports, 'submitted'], [reports, 'failed'],
+    [reports, 'submitted'], [create(), 'submitted']] as const) {
+    const preview = service.preview();
+    const before = sent.length;
+    assert.equal((await service.send(preview.id, pin)).status, expected);
+    assert.equal((await service.send(preview.id, pin)).status, 'expired');
+    assert.equal(sent.length, before + 1);
+    assert.equal(sent.at(-1), preview.text);
+  }
 });

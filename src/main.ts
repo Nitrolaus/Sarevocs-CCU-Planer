@@ -11,7 +11,7 @@ import { RsiLogin, type SessionSaveResult } from './importers/rsi';
 import { readConcierge } from './importers/rsi-concierge';
 import type { ObservedConciergeRank } from './domain/concierge';
 import { requestHello } from './main/windows-hello';
-import { SessionReports, reserveMailAttempt } from './diagnostics/session-report';
+import { SessionReports } from './diagnostics/session-report';
 import { sendSessionMail } from './main/report-mail';
 import { connectionLines } from './diagnostics/technical-report';
 import { readWithPledgeConsent } from './main/pledge-consent';
@@ -165,7 +165,7 @@ async function start() {
   let updatePromptOpen = false;
   const sessionReports = new SessionReports(APP_VERSION, () => sessionHistory.entries(),
     text => sendSessionMail(text),
-    now => reserveMailAttempt(paths.crashes, now), () => connectionLines(connectionDiagnostics));
+    () => connectionLines(connectionDiagnostics));
   void releases.check();
   app.once('before-quit', () => releases.close());
   const marketDirectory = path.join(dataDir, 'Marktdaten');

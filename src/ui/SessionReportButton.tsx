@@ -14,7 +14,7 @@ const messages: Record<SendStatus, string> = {
   unavailable: 'Der Versand ist gerade nicht verfügbar. Du kannst den Bericht kopieren.',
   failed: 'Es liegt keine Versandbestätigung vor. Du kannst den Bericht kopieren.',
   'invalid-pin': 'Die PIN stimmt nicht. Bitte gib die vier Ziffern erneut ein.',
-  limited: 'Bitte warte zehn Minuten, bevor du den Versand erneut versuchst.',
+  'pin-limited': 'Die PIN wurde zu oft falsch eingegeben. Öffne den Bericht in zehn Minuten erneut.',
   expired: 'Diese Vorschau ist abgelaufen. Öffne den Bericht erneut.',
   busy: 'Es läuft bereits ein Versand. Bitte warte einen Moment.',
 };
