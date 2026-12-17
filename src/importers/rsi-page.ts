@@ -2,10 +2,11 @@ import { isPledgesPage, RSI_ORIGIN } from '../main/policy';
 
 // Responsive account layouts may repeat the same handle in desktop/mobile markup.
 // Count distinct nonempty identities, not DOM nodes; conflicting identities stay untrusted.
-const readHandle = String.raw`root => {
+const readIdentity = String.raw`root => {
   const handles = new Set([...root.querySelectorAll('.c-account-sidebar__profile-info-handle')]
     .map(node => (node.textContent || '').trim()).filter(Boolean));
-  return handles.size === 1 ? [...handles][0] : null;
+  return handles.size === 1 ? { handle: [...handles][0] } :
+    handles.size ? { handle: null, identityConflict: true } : { handle: null };
 }`;
 
 // Fixed browser-side reader. Remote HTML remains inert; scripts and arbitrary selectors never execute.
@@ -25,7 +26,7 @@ const extractPage = String.raw`(root, live, pageUrl) => {
   const value = (n, selector) => n.querySelector(selector)?.value?.trim() ?? '';
   const txt = (n, selector) => n.querySelector(selector)?.textContent?.trim() ?? '';
   const empty = rows.length === 1 && !!rows[0].querySelector('.empty-list') && !rows[0].querySelector('.js-pledge-id');
-  const handle = (${readHandle})(root);
+  const identity = (${readIdentity})(root);
   const totals = new Set(), activePages = new Set();
   const current = new URL(pageUrl);
   const pageNumber = Number(current.searchParams.get('page') || 1);
@@ -87,7 +88,7 @@ const extractPage = String.raw`(root, live, pageUrl) => {
     (totalPages === pageNumber || previous && totalPages === null) ? 'last' : undefined;
   const pagination = { ...(activePage !== null ? { activePage } : {}), ...(totalPages !== null ? { totalPages } : {}),
     ...(navigation ? { navigation } : {}), ...(forwardPage ? { forwardPage } : {}) };
-  if (empty) return { ok: true, type: 'hangarexport', version: 2, handle, pledges: [], ...pagination };
+  if (empty) return { ok: true, type: 'hangarexport', version: 2, ...identity, pledges: [], ...pagination };
   if (rows.some(n => {
     const id = value(n, '.js-pledge-id'), name = value(n, '.js-pledge-name').split(':')[0].trim();
     return !id || id.length > 160 || !name || name.length > 500;
@@ -163,18 +164,22 @@ const extractPage = String.raw`(root, live, pageUrl) => {
     }
     pledges.push(pledge);
   }
-  return { ok: true, type: 'hangarexport', version: 2, handle, pledges, ...pagination };
+  return { ok: true, type: 'hangarexport', version: 2, ...identity, pledges, ...pagination };
 }`;
 
 export const RSI_PAGE_PROBE = `(() => { const extract = ${extractPage}; return extract(document, true, location.href); })()`;
-export const RSI_HANDLE_PROBE = `(() => (${readHandle})(document))()`;
-// A missing field may be checked against a fresh response; conflicting fields may not.
-export const RSI_HANDLE_MISSING_PROBE = `(() => ![...document.querySelectorAll('.c-account-sidebar__profile-info-handle')].some(node => (node.textContent || '').trim()))()`;
+// Read the name and the conflict flag in one DOM snapshot. A name appearing
+// between two separate queries must not be mistaken for an account conflict.
+export const RSI_IDENTITY_PROBE = `(() => (${readIdentity})(document))()`;
 export const RSI_CONNECTION_PROBE = `(() => {
   const result = (${RSI_PAGE_PROBE});
   if (result.ok) return 'ready';
   if (result.reason === 'cookie-consent') return 'consent';
-  if (document.querySelector('input[type="password"]') || /You must be authenticated to reach this area/i.test(document.body?.innerText || '')) return 'login';
+  const passwordVisible = [...document.querySelectorAll('input[type="password"]')].some(input =>
+    !input.closest('[hidden],[inert],[aria-hidden="true"]') &&
+    input.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    [...input.getClientRects()].some(rect => rect.width > 0 && rect.height > 0));
+  if (passwordVisible || /You must be authenticated to reach this area/i.test(document.body?.innerText || '')) return 'login';
   return result.reason;
 })()`;
 
@@ -213,7 +218,7 @@ export function rsiFetchPageProbe(page: number, hangarUrl: string, identityOnly 
       chunks.push(decoder.decode());
       const template = document.createElement('template');
       template.innerHTML = chunks.join('');
-      ${identityOnly ? `const handle = (${readHandle})(template.content); return { ok: typeof handle === 'string' && !!handle, handle };` : ''}
+      ${identityOnly ? `const identity = (${readIdentity})(template.content); return { ok: !!identity.handle, ...identity };` : ''}
       const extract = ${extractPage};
       return extract(template.content, false, ${JSON.stringify(pageUrl)});
     } catch { return { ok: false, reason: 'page-read-failed', failure: controller.signal.aborted ? 'request-timeout' : 'request-failed', retryable: true }; }

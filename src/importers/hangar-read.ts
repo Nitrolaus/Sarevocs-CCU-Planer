@@ -18,6 +18,9 @@ export async function readHangarPages(input:Reader):Promise<{candidate:ImportCan
  const pause=async(ms:number)=>{for(let left=ms;left>0;left-=250){input.assertActive();await sleep(Math.min(left,250));}input.assertActive();};
  const validate=(value:unknown,number:number):{page:Page;validated:ImportCandidate}=>{
   const result=value&&typeof value==='object'?value as Record<string,unknown>:{};
+  // An ambiguous page must not be reinterpreted as a missing name and then
+  // attributed to whichever account happens to appear on a subsequent page.
+  if(result.identityConflict===true)throw new HangarPageError(number,'account-changed','RSI zeigt unterschiedliche Kontonamen. Der bisherige Bestand bleibt erhalten.');
   if(result.ok!==true||!Array.isArray(result.pledges)||result.pledges.length>100||(result.handle!==null&&typeof result.handle!=='string')){
    const failure=HANGAR_PAGE_FAILURES.find(reason=>reason===(result.failure??result.reason))??'invalid-data';
    const status=failure==='http-error'&&typeof result.httpStatus==='number'?result.httpStatus:undefined;

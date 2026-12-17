@@ -5,7 +5,7 @@ import type { ObservedConciergeRank } from '../domain/concierge';
 import type { SessionSaveResult } from '../importers/rsi';
 import type { UpgradeHistoryResult } from '../domain/upgrade-history';
 
-export type BackgroundStatus = 'idle' | 'connecting' | 'connected' | 'auth-required' | 'unavailable';
+export type BackgroundStatus = 'idle' | 'connecting' | 'connected' | 'auth-required' | 'consent-required' | 'unavailable';
 export type BackgroundSnapshot = { status: BackgroundStatus; retryable?: boolean; restoredFromSavedSession?: boolean; revision: string | null; changed: boolean; view?: LastSeen | null; progress?: HangarRefreshProgress };
 export type AuthorizationSnapshot = BackgroundSnapshot & { sessionSave: SessionSaveResult; readError?: string };
 type StoredState = { status: BackgroundStatus; retryable?: boolean; restoredFromSavedSession: boolean; view: LastSeen | null; conciergeRank?: ObservedConciergeRank; purchaseSession?: string };
@@ -100,7 +100,7 @@ export class BackgroundInventory {
         if (!current()) return;
         const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
         state.retryable = code === 'unavailable' && !!error && typeof error === 'object' && 'retryable' in error && error.retryable === true;
-        state.status = code === 'auth-required' ? 'auth-required' : code === 'cancelled' ? 'idle' : 'unavailable';
+        state.status = code === 'auth-required' || code === 'consent-required' ? code : code === 'cancelled' ? 'idle' : 'unavailable';
       } finally {
         if (this.epochs.get(id) === epoch) this.jobs.delete(id);
       }

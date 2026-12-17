@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { rsiFetchPageProbe, RSI_PAGE_PROBE, RSI_HANDLE_PROBE, RSI_HANDLE_MISSING_PROBE } from '../src/importers/rsi-page';
+import { rsiFetchPageProbe, RSI_PAGE_PROBE, RSI_IDENTITY_PROBE } from '../src/importers/rsi-page';
 
 const origin = 'https://robertsspaceindustries.com';
 
@@ -15,9 +15,12 @@ test('gleicher Kontoname in mehreren Layouts zählt als eine Identität, untersc
   const document={querySelectorAll:(selector:string)=>selector==='.c-account-sidebar__profile-info-handle'?nodes:selector==='.list-items'?[list]:[],
    querySelector:(selector:string)=>selector==='.c-account-sidebar__profile-info-handle'?nodes[0]??null:null};
   const context={document,location:{href:origin+'/account/pledges'},URL};
-  assert.equal(runInNewContext(RSI_HANDLE_PROBE,context),expected,JSON.stringify(labels));
-  assert.equal(runInNewContext(RSI_HANDLE_MISSING_PROBE,context),!labels.some(label=>label.trim()),JSON.stringify(labels));
+  const identity=runInNewContext(RSI_IDENTITY_PROBE,context);
+  const conflicting = expected===null && labels.some(label=>label.trim());
+  assert.equal(identity.handle,expected,JSON.stringify(labels));
+  assert.equal(identity.identityConflict===true,conflicting,JSON.stringify(labels));
   const page=runInNewContext(RSI_PAGE_PROBE,context);
+  assert.equal(page.identityConflict===true,conflicting,JSON.stringify(labels));
   assert.equal(page.ok,true);assert.equal(page.handle,expected,JSON.stringify(labels));
  }
 });

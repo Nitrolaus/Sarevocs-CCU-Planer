@@ -31,7 +31,7 @@ function guid(name) {
 }
 const identity=productIdentity(JSON.parse(fs.readFileSync(path.join(source,'../../package.json'),'utf8')).version);
 fs.writeFileSync(path.join(buildDir,'PackageIdentity.json'),JSON.stringify(identity,null,2)+'\n');
-const manifest = readManifest('msi145.tsv');
+const manifest = readManifest('msi146.tsv');
 const previous = readManifest('msi129.tsv','015cf909ce4fa65f8d83c8c89cc50ae83307bef9d5891cc3957f2acf16d73764');
 const expectedFiles = new Set(previous.keys());
 if (manifest.size !== expectedFiles.size || [...expectedFiles].some(name => !manifest.has(name))) {
@@ -49,6 +49,7 @@ const header = [
   `constexpr wchar_t currentMsiVersion[] = L"${identity.version}";`,
 ];
 for(const [id,entries] of [['currentMsiFiles',manifest], ['msi129',previous],
+  ['msi145',readManifest('msi145.tsv','219203ebda1c54cda846d30cb544e9aab164aa1fd61f078a280c1920e264962f')],
   ['msi144',readManifest('msi144.tsv','31d41239e5d3da01bbfd36334c3c5046594c34cdac9c2a03716c4d72273b0526')],
   ['msi143',readManifest('msi143.tsv','ab22c4c8f8963f3c712a3727852f1c9473e3bf3638cb9cf089234e18f0b63340')],
   ['msi142',readManifest('msi142.tsv','7d217a578d0fb637e23433b7047da5565aee4871d54f5e933ebcfcd31bb6ed73')],

@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.3.146 · Alpha
+
+Beim Start unterscheidet der Planer zwischen einer offenen Cookie-Auswahl und einer benötigten RSI-Anmeldung. Du siehst jetzt auch, wenn der Hangar gelesen wurde, die Sitzung aber nicht gespeichert werden konnte. Nach einem vorübergehenden Fehler kann der Planer die Kontozuordnung nach dem Hangarabruf einmal erneut prüfen. Versteckte Passwortfelder lösen keine voreilige Anmeldeaufforderung mehr aus. Bei widersprüchlichen Kontonamen bleiben der bisherige Bestand und die gespeicherte Sitzung erhalten.
+
 ## 0.3.145 · Alpha
 
 Der Warbond-Kaufoptimierer vergleicht jetzt beide Wege bis zum Ziel mit denselben Preisen und berücksichtigt weitere Warbond-Rabatte. Bei unklarer Seitenfolge im Hangar wartet er mit Kaufempfehlungen, bis ein vollständiger Abruf vorliegt. Bereits vorhandene Upgrades bleiben für den Vergleich verfügbar. Beim Hangarabruf genügt ein Rückwärtslink neben einer ungültigen Folgeseite nicht mehr als Beleg für das Ende der Liste.

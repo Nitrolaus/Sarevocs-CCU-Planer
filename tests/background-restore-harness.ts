@@ -4,7 +4,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { BackgroundRestoreError, RsiLogin, RSI_CONNECTION_PROBE } from '../src/importers/rsi';
-import { RSI_HANDLE_PROBE, RSI_PAGE_PROBE } from '../src/importers/rsi-page';
+import { RSI_IDENTITY_PROBE, RSI_PAGE_PROBE } from '../src/importers/rsi-page';
 import { SessionVault, type StoredCookie } from '../src/security/session-vault';
 import { BackgroundInventory } from '../src/main/background-inventory';
 import { LastSeenStore } from '../src/storage/last-seen';
@@ -26,7 +26,9 @@ const ready = `<ul class="list-items"><li><input class="js-pledge-id" value="syn
 type Scenario = 'ready' | 'redirect' | 'login' | 'consent' | 'challenge' | 'missing-handle' | 'different-handle' | 'rotation-during-probe' | 'duplicate-delayed-handle' | 'async-delayed-handle'
   | 'delayed-handle' | 'conflicting-delayed-handles' | 'delayed-handle-after-navigation'
   | 'verified-rotation' | 'wrong-owner-rotation' | 'unstable-rotation' | 'broken-hangar' | 'network-failed' | 'stalled-resource'
-  | 'fresh-handle' | 'fresh-wrong-handle' | 'conflicting-fresh-handle';
+  | 'fresh-handle' | 'fresh-wrong-handle' | 'conflicting-fresh-handle'
+  | 'fresh-503' | 'fresh-unavailable' | 'fresh-rate-limit' | 'fresh-ambiguous'
+  | 'transient-password' | 'hidden-password' | 'ambiguous-on-refetch' | 'ambiguous-initial';
 let scenario: Scenario = 'ready', phase = 'INIT', rotate = false, proofRequests = 0;
 const requests: string[] = [], readFlags: boolean[] = [], saves: StoredCookie[][] = [], values: RsiLogin[] = [], results: string[] = [];
 let loadGate: { entered: boolean; release: () => void; promise: Promise<void> } | undefined;
@@ -81,6 +83,15 @@ app.whenReady().then(async () => {
     if (scenario === 'conflicting-fresh-handle') body = '<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_OTHER</span>'+body;
     if (scenario === 'broken-hangar') body = '<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_OWNER</span><p>Malformed synthetic inventory</p>';
     if (scenario === 'stalled-resource' && url === hangar) body += '<img src="/images/synthetic-never-finishes.png">';
+    if (url === hangar && (scenario === 'transient-password' || scenario === 'hidden-password')) {
+      body = '<input type="password"' + (scenario === 'hidden-password' ? ' hidden' : '') + '>';
+    }
+    if (scenario === 'ambiguous-on-refetch' || scenario === 'ambiguous-initial') {
+      const row = ready.slice(ready.indexOf('<li>'),ready.indexOf('</li>')+5);
+      const rows = Array.from({length:10},(_,i)=>row.replace('synthetic-ccu','synthetic-ccu-'+i)).join('');
+      body = body.replace(row, rows);
+      if (scenario === 'ambiguous-initial') body += '<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_OTHER</span>';
+    }
     const protocol = this.webContents.session.protocol;
     if (protocol.isProtocolHandled('https')) protocol.unhandle('https');
     protocol.handle('https', async request => {
@@ -93,8 +104,13 @@ app.whenReady().then(async () => {
       let responseBody = body;
       if (proof) {
         proofRequests++;
+        if (scenario === 'fresh-unavailable' || (scenario === 'fresh-503' && proofRequests === 1)) return new Response(null,{status:503});
+        if (scenario === 'fresh-rate-limit') return new Response(null,{status:429,headers:{'retry-after':'90'}});
         if (scenario.startsWith('fresh-') || scenario === 'conflicting-fresh-handle') {
           responseBody = '<span class="c-account-sidebar__profile-info-handle">'+(scenario==='fresh-wrong-handle'?'SYNTHETIC_OTHER':'SYNTHETIC_OWNER')+'</span>'+ready;
+        }
+        if (scenario === 'fresh-ambiguous' || (scenario === 'ambiguous-on-refetch' && proofRequests > 1)) {
+          responseBody += '<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_OTHER</span>';
         }
         if (scenario === 'wrong-owner-rotation') responseBody = body.replaceAll('SYNTHETIC_OWNER','SYNTHETIC_OTHER');
         if (scenario === 'unstable-rotation') await this.webContents.session.cookies.set({
@@ -109,13 +125,20 @@ app.whenReady().then(async () => {
       this.webContents.once('dom-ready', () => {stalledDocumentReady = this.webContents.isLoadingMainFrame();});
     }
     await originalLoad.call(this, url);
+    if (url === hangar && (scenario === 'transient-password' || scenario === 'hidden-password')) {
+      const contents = this.webContents;
+      const full = '<span class="c-account-sidebar__profile-info-handle">SYNTHETIC_OWNER</span>' + ready;
+      setTimeout(() => {
+        if (!contents.isDestroyed()) void contents.executeJavaScript('document.body.innerHTML=' + JSON.stringify(full)).catch(()=>{});
+      }, 800);
+    }
     const rotateCookie = () => this.webContents.session.cookies.set({ url: 'https://robertsspaceindustries.com/', name: 'Rsi-Token', value: 'SYNTHETIC_ROTATED_ONLY', secure: true, httpOnly: true });
     if (rotate) await rotateCookie();
     if (scenario.includes('delayed-handle') && url === hangar) {
       const execute = this.webContents.executeJavaScriptInIsolatedWorld.bind(this.webContents);
       let handleRequested = false;
       this.webContents.executeJavaScriptInIsolatedWorld = async (world, scripts) => {
-        if (scripts[0]?.code === RSI_HANDLE_PROBE) {
+        if (scripts[0]?.code === RSI_IDENTITY_PROBE) {
           const handles = scenario === 'conflicting-delayed-handles' ? ['SYNTHETIC_OWNER', 'SYNTHETIC_OTHER'] : scenario === 'duplicate-delayed-handle' ? ['SYNTHETIC_OWNER', 'SYNTHETIC_OWNER'] : ['SYNTHETIC_OWNER'];
           const markup = handles.map(handle => '<span class="c-account-sidebar__profile-info-handle">' + handle + '</span>').join('');
           if(scenario === 'async-delayed-handle'){
@@ -361,8 +384,24 @@ app.whenReady().then(async () => {
       failure(result.error, 'auth-required'); assert.deepEqual(fs.readFileSync(capsule), before); noPresentation(); assert.deepEqual(requests, [hangar]);
     });
     await check('LOGIN_AND_CONSENT_NEVER_OPEN_AUTH', async () => {
-      for (const next of ['login', 'consent'] as const) { scenario = next; failure((await outcome(value().resume(randomUUID(), parent))).error, 'auth-required'); }
+      for (const next of ['login', 'consent'] as const) {
+        scenario = next;
+        const history = new SessionHistory(path.join(data, 'restore-'+next),'0.3.145');
+        const code = next === 'login' ? 'auth-required' : 'consent-required';
+        failure((await outcome(value(fakeVault(),history).resume(randomUUID(),parent))).error,code);
+        assert.ok(history.entries().some(entry=>entry.event==='restore-'+code));
+        assert.equal(history.entries().some(entry=>entry.event==='restore-auth-required'),next==='login');
+      }
       noPresentation(); assert.equal(saves.length, 0); assert.equal(requests.every(x => x === hangar), true);
+    });
+    await check('SLOW_HANGAR_WITH_PASSWORD_PLACEHOLDER_RESTORES_WITHOUT_LOGIN', async()=>{
+      for (const next of ['hidden-password','transient-password'] as const) {
+        scenario = next;
+        const history = new SessionHistory(path.join(data, next),'0.3.145');
+        assert.equal((await value(fakeVault(),history).resume(randomUUID(),parent))?.document.pledges.length,1);
+        assert.equal(history.entries().some(row=>row.event==='login-prompt-pending'),next==='transient-password');
+      }
+      noPresentation(); assert.deepEqual(requests,[hangar,hangar]);
     });
     await check('READY_LARGE_HANGAR_READ_HAS_NO_SESSION_CHECK_DEADLINE',async()=>{
       const login=value(),original=login.probe.bind(login),now=Date.now;let entered=false;
@@ -434,14 +473,62 @@ app.whenReady().then(async () => {
       noPresentation();
     });
     await check('FRESH_IDENTITY_CANNOT_REPLACE_A_DIFFERENT_OR_CONFLICTING_OWNER', async () => {
-      for(const fixture of ['fresh-wrong-handle','conflicting-fresh-handle'] as const){
-        scenario=fixture;
+      scenario='fresh-wrong-handle';
+      const other=value(),otherId=randomUUID();
+      assert.equal((await other.connect(otherId,parent,true,{hideHangar:true})).document.account.identityKind,'manual-reference');
+      assert.equal(await other.close(otherId),'profile-mismatch');
+      for(const fixture of ['conflicting-fresh-handle','fresh-ambiguous','ambiguous-initial','ambiguous-on-refetch','conflicting-delayed-handles'] as const){
+        scenario=fixture; proofRequests=0;
         const login=value(),id=randomUUID();
-        const result=await login.connect(id,parent,true,{hideHangar:true});
-        assert.equal(result.document.account.identityKind,'manual-reference');
-        assert.equal(await login.close(id),'missing-handle');
+        await assert.rejects(login.connect(id,parent,true,{hideHangar:true}),/unterschiedliche Kontonamen/);
+        assert.equal(await login.close(id),'identity-conflict');
+        if(fixture==='ambiguous-on-refetch') assert.equal(proofRequests,2);
       }
       assert.equal(saves.length,0);
+      noPresentation();
+    });
+    await check('TRANSIENT_IDENTITY_FAILURE_RETRIES_ONCE_AND_SURVIVES_RESTART', async()=>{
+      scenario='fresh-503';
+      const dir=path.join(data,'retry-vault'),key=path.join(data,'synthetic-key');
+      const history=new SessionHistory(path.join(data,'retry-history'),'0.3.145');
+      const id=randomUUID(),login=value(new SessionVault(dir,encryption,key),history);
+      const task=login.connect(id,parent,true,{hideHangar:true});
+      await until(()=>native.created[0]?.win.webContents.getURL()===loginUrl,'LOGIN_MISSING');
+      const contents=native.created[0]!.win.webContents;
+      await contents.session.cookies.set({url:loginUrl,name:cookie().name,value:cookie().value,secure:true,path:'/'});
+      contents.getURL=()=> 'https://robertsspaceindustries.com/';
+      assert.equal((await task).document.account.reference,'SYNTHETIC_OWNER');
+      assert.equal(await login.close(id),'saved');
+      assert.equal(proofRequests,2);
+      const events=history.entries().map(row=>row.event);
+      assert.equal(events.filter(x=>x==='identity-check-retry').length,1);
+      assert.ok(events.indexOf('hangar-read-complete') < events.indexOf('identity-check-retry'));
+      assert.ok(events.includes('save-readback-verified'));
+      await login.shutdown();
+      requests.length=0; scenario='ready';
+      assert.equal((await value(new SessionVault(dir,encryption,key)).resume(id,parent))?.document.account.reference,'SYNTHETIC_OWNER');
+      assert.deepEqual(requests,[hangar]);
+    });
+    await check('FAILED_IDENTITY_RETRY_AND_RATE_LIMIT_KEEP_INVENTORY_ONLY',async()=>{
+      for(const fixture of ['fresh-unavailable','fresh-rate-limit'] as const){
+        scenario=fixture;proofRequests=0;
+        const login=value(),id=randomUUID();
+        assert.equal((await login.connect(id,parent,true,{hideHangar:true})).document.pledges.length,1);
+        assert.equal(await login.close(id),'identity-unavailable');
+        assert.equal(proofRequests,fixture==='fresh-rate-limit'?1:2);
+      }
+      assert.equal(saves.length,0);noPresentation();
+    });
+    await check('EMPTY_SUPPLEMENT_STILL_REQUIRES_VERIFIED_ACCOUNT',async()=>{
+      scenario='fresh-handle';
+      const history=new SessionHistory(path.join(data,'empty-supplement'),'0.3.145');
+      const id=randomUUID(),login=value(fakeVault([cookie(),{...cookie(''),name:'Rsi-Refresh-Token'}]),history);
+      assert.equal((await login.connect(id,parent,true,{hideHangar:true})).document.account.reference,'SYNTHETIC_OWNER');
+      assert.equal(await login.close(id),'saved');
+      assert.equal(proofRequests,1);
+      assert.ok(history.entries().some(entry=>entry.event==='auth-empty-supplement'));
+      assert.ok(history.entries().some(entry=>entry.event==='identity-response-verified'));
+      assert.doesNotMatch(JSON.stringify(history.entries()),/SYNTHETIC_|Rsi-Token|Rsi-Refresh/);
       noPresentation();
     });
     await check('SIGN_IN_HANDOFF_READS_DOM_WITH_A_STALLED_RESOURCE', async () => {
@@ -611,7 +698,7 @@ app.whenReady().then(async () => {
     });
     await check('AMBIGUOUS_IDENTITY_OR_AUTH_CHANGE_RETURNS_REASON_AND_NEVER_SAVES', async () => {
       for (const [fixture, expected] of [
-        ['missing-handle', 'missing-handle'], ['conflicting-delayed-handles', 'missing-handle'],
+        ['missing-handle', 'missing-handle'],
         ['different-handle', 'profile-mismatch'], ['rotation-during-probe', 'auth-changed'],
       ] as const) {
         scenario = fixture;

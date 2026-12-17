@@ -27,12 +27,17 @@ export function hasAuthenticationCookie(cookies: readonly CookieInput[]) {
 }
 
 const processKey = randomBytes(32);
-/** Ephemeral comparison of the authentication values and their scope, never a stored identity. */
-export function purchaseSessionProof(cookies: readonly StoredCookie[]): string | undefined {
+/** Compare the full auth scope around an account response, including empty supplemental tokens. */
+export function loginSessionProof(cookies: readonly StoredCookie[]): string | undefined {
   const auth = cookies.filter(cookie => isAuthenticationCookieName(cookie.name));
-  if (!auth.length || auth.some(cookie => !officialCookie(cookie) || !cookie.value)) return;
+  if (!auth.some(cookie => cookie.value) ||
+      auth.some(cookie => !cookieSchema.safeParse(cookie).success || !officialCookie(cookie))) return;
   const scoped = auth.map(c => JSON.stringify([c.name, c.domain, c.hostOnly, c.path, c.value])).sort();
   return createHmac('sha256', processKey).update(JSON.stringify(scoped)).digest('hex');
+}
+export function purchaseSessionProof(cookies: readonly StoredCookie[]): string | undefined {
+  if (cookies.some(cookie => isAuthenticationCookieName(cookie.name) && !cookie.value)) return;
+  return loginSessionProof(cookies);
 }
 export async function activePurchaseSessionProof(session: Electron.Session): Promise<string | undefined> {
   const cookies = (await session.cookies.get({})).map(captureRsiCookie).filter(cookie => cookie !== null);

@@ -86,19 +86,25 @@ test('Cache erscheint sofort während Restore; Erfolg ersetzt Revision und unver
   assert.equal(new LastSeenStore(cache.directory).load(account)?.revision, connected.revision);
 });
 
-test('Keine Sitzung, Auth-Anforderung und Netzfehler behalten denselben Cache ohne Schreibversuch', { timeout: 5000 }, async () => {
-  const cases = [{ result: 'none', status: 'auth-required' }, { result: 'auth', status: 'auth-required' }, { result: 'network', status: 'unavailable' }] as const;
+test('Fehlende Sitzung, Anmeldung, Cookie-Auswahl und Netzfehler behalten den Cache ohne Schreibversuch', { timeout: 5000 }, async () => {
+  const cases = [
+    { result: 'none', status: 'auth-required' }, { result: 'auth', status: 'auth-required' },
+    { result: 'consent', status: 'consent-required' }, { result: 'network', status: 'unavailable' },
+  ] as const;
   for (const scenario of cases) {
     const { account, cache, lookup } = setup(), saved = cache.save(account, candidate(account)); cache.writes = 0;
     const file = path.join(cache.directory, account.id + '.json'), bytes = fs.readFileSync(file);
     const coordinator = new BackgroundInventory(cache, lookup, async () => {
       if (scenario.result === 'auth') throw { code: 'auth-required' };
+      if (scenario.result === 'consent') throw { code: 'consent-required', retryable: true };
       if (scenario.result === 'network') throw new Error('SYNTHETIC_NETWORK_FAILURE');
       return null;
     }, async () => {});
     await coordinator.refresh(account.id);
     const snapshot = coordinator.snapshot(account.id);
     assert.equal(snapshot.status, scenario.status); assert.equal(snapshot.revision, saved.revision); assert.deepEqual(snapshot.view, saved);
+    assert.equal(snapshot.restoredFromSavedSession, false);
+    assert.notEqual(snapshot.retryable, true);
     assert.equal(cache.writes, 0); assert.deepEqual(fs.readFileSync(file), bytes);
     assert.equal(coordinator.snapshot(account.id, saved.revision).changed, false);
   }

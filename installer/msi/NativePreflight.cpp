@@ -52,6 +52,7 @@ constexpr const wchar_t* previousProducts[] = {
     L"{F979B640-1B00-5D64-8939-A258D8984A43}",
     L"{57D229AE-3D1B-56DD-87E4-A1E297B1B3EB}",
     L"{E8441BD4-BD45-5756-825B-0927620C4610}",
+    L"{7BDC31EC-A51E-5F52-8BB4-1E068CDB56E4}",
 };
 
 void require(bool test, const wstring& reason) { if (!test) throw reason; }
@@ -270,6 +271,7 @@ MsiInstall upgradeSource(MSIHANDLE s) {
 }
 
 std::span<const KnownFile> installedFiles(const MsiInstall& installation) {
+    if(same(installation.code,previousProducts[19]) && installation.version==L"0.3.145") return msi145;
     if(same(installation.code,previousProducts[18]) && installation.version==L"0.3.144") return msi144;
     if(same(installation.code,previousProducts[17]) && installation.version==L"0.3.143") return msi143;
     if(same(installation.code,previousProducts[16]) && installation.version==L"0.3.142") return msi142;

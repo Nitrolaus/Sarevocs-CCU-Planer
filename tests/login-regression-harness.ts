@@ -18,15 +18,31 @@ const auth = `<div class="c-account-sidebar__profile-info-handle">SYNTHETIC_HAND
 <div class="items-col">Synthetic contents</div><div class="date-col">Synthetic date</div>
 <div class="item"><span class="title">Demo Ship</span><span class="kind">Ship</span></div><div class="without-images"></div></li></ul>`;
 app.whenReady().then(async () => {
-  const fixture = path.join(root, 'unauthenticated.html');
-  fs.writeFileSync(fixture, `<html>${localPolicy}<body style="margin:0"><script>window.clicks=0;window.actionClicks=0</script>${consent}<input id="entry" style="position:absolute;left:20px;top:100px;width:240px;height:50px"><p style="position:absolute;top:200px">SYNTHETIC TEST ONLY: You must be authenticated to reach this area.</p></body></html>`);
+  const fixture = `<html>${localPolicy}<body style="margin:0"><script>window.clicks=0;window.actionClicks=0</script>${consent}<input id="entry" style="position:absolute;left:20px;top:100px;width:240px;height:50px"><p style="position:absolute;top:200px">SYNTHETIC TEST ONLY: You must be authenticated to reach this area.</p></body></html>`;
   const original = BrowserWindow.prototype.loadURL;
+  const hangarUrl = 'https://robertsspaceindustries.com/account/pledges';
+  const signInUrl = 'https://robertsspaceindustries.com/en/sign-in';
+  // The production policy blocks file: navigation. Keep that policy in place.
+  // Intercept the two document routes in the isolated test partition only.
+  async function loadFixture(win: BrowserWindow, url: string, html: string) {
+    assert.ok(url === hangarUrl || url === signInUrl);
+    const protocol = win.webContents.session.protocol;
+    if (protocol.isProtocolHandled('https')) protocol.unhandle('https');
+    protocol.handle('https', request => request.url === url
+      ? new Response('<!doctype html>' + html, {headers:{'content-type':'text/html; charset=utf-8'}})
+      : new Response(null, {status:404}));
+    win.webContents.getURL = () => url;
+    await original.call(win,url);
+  }
+  async function simulateAuthorizedReturn(win: BrowserWindow) {
+    await win.webContents.session.cookies.set({url:signInUrl, name:'Rsi-Token', value:'SYNTHETIC_RETURN_ONLY',secure:true,path:'/'});
+    win.webContents.getURL = () => 'https://robertsspaceindustries.com/';
+  }
   let openingUrl = '';
   BrowserWindow.prototype.loadURL = async function(url) {
     openingUrl = url;
     // A local fixture represents the observed unauthenticated /account/pledges page. No network.
-    this.webContents.getURL = () => 'https://robertsspaceindustries.com/account/pledges';
-    await this.loadFile(fixture);
+    await loadFixture(this,hangarUrl,fixture);
   };
   const parent = new BrowserWindow({ show: false, webPreferences: { sandbox: true, nodeIntegration: false } });
   const vault = new SessionVault(path.join(root, 'Anmeldung'), safeStorage);
@@ -36,10 +52,16 @@ app.whenReady().then(async () => {
     await login.open(account, parent, false);
     assert.equal(openingUrl, 'https://robertsspaceindustries.com/en/sign-in');
     const child = BrowserWindow.getAllWindows().find(w => w !== parent)!;
-    await new Promise<void>(resolve => child.webContents.once('did-finish-load', () => resolve()));
+    for (let i=0; i<150 && (!child.isVisible() || child.webContents.isLoadingMainFrame()); i++) {
+      await new Promise(resolve => setTimeout(resolve,20));
+    }
+    assert.ok(child.isVisible(), 'Das Testfenster wurde nicht angezeigt');
     async function click(id: string) {
       const point = await child.webContents.executeJavaScript(`(() => {const r=document.getElementById(${JSON.stringify(id)}).getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
       child.focus(); child.webContents.focus();
+      await child.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      assert.equal(await child.webContents.executeJavaScript(`document.elementFromPoint(${point.x}, ${point.y})?.id`),id);
+      child.webContents.sendInputEvent({ type: 'mouseMove', ...point });
       child.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...point });
       child.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point });
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -69,10 +91,7 @@ app.whenReady().then(async () => {
     let hangarBody = auth + consent;
     BrowserWindow.prototype.loadURL = async function(url) {
       requests.push(url);
-      this.webContents.getURL = () => url;
-      const local = path.join(root, 'automatic-' + requests.length + '.html');
-      fs.writeFileSync(local, `${localPolicy}<script>window.clicks=0</script>${url.endsWith('/account/pledges') ? hangarBody : '<input type="password"><p>SYNTHETIC LOGIN ONLY</p>'}`);
-      await this.loadFile(local);
+      await loadFixture(this,url,`${localPolicy}<script>window.clicks=0</script>${url.endsWith('/account/pledges') ? hangarBody : '<input type="password"><p>SYNTHETIC LOGIN ONLY</p>'}`);
     };
     async function remoteWindow() {
       for (let i = 0; i < 100; i++) {
@@ -87,7 +106,7 @@ app.whenReady().then(async () => {
     await assert.rejects(() => login.connect(account, parent, false), /bereits/);
     await new Promise(r => setTimeout(r, 1600));
     assert.equal(requests.length, 1, 'No repeated HTTP navigation while login waits');
-    remote.webContents.getURL = () => 'https://robertsspaceindustries.com/';
+    await simulateAuthorizedReturn(remote);
     for (let i = 0; i < 100 && !requests.some(u => u.endsWith('/account/pledges')); i++) await new Promise(r => setTimeout(r, 20));
     while (remote.webContents.isLoadingMainFrame()) await new Promise(r => setTimeout(r, 20));
     await new Promise(r => setTimeout(r, 900));
@@ -107,7 +126,7 @@ app.whenReady().then(async () => {
     results.push('Abbruch beendet die automatische Beobachtung ohne erneutes Oeffnen.');
     requests.length = 0; hangarBody = '<p>You must be authenticated to reach this area.</p>';
     const denied = login.connect(account, parent, false).then(() => null, e => e);
-    const deniedWindow = await remoteWindow(); deniedWindow.webContents.getURL = () => 'https://robertsspaceindustries.com/';
+    const deniedWindow = await remoteWindow(); await simulateAuthorizedReturn(deniedWindow);
     assert.match((await denied)?.message ?? '', /nicht frei/); assert.equal(requests.length, 2);
     assert.equal(deniedWindow.isDestroyed(), false);
     await login.close(account); assert.equal(deniedWindow.isDestroyed(), true);

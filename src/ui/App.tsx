@@ -78,12 +78,24 @@ function GameAccessCrown() { const t = useText();
     <path fill="currentColor" d="M1.5 4.5 5 7.5 8 2l3 5.5 3.5-3-1.3 7H2.8zM3 13h10v1.3H3z" />
   </svg>;
 }
-function observedLabel(value?: string) {
+const sessionSaveText: Record<AuthorizationSnapshot['sessionSave'], string> = {
+  saved: 'RSI-Sitzung für den nächsten Programmstart gespeichert.',
+  failed: 'Hangar gelesen. Die Anmeldung konnte nicht sicher gespeichert werden. Fehlerdetails stehen im Bugreport.',
+  'not-requested': 'Die neue RSI-Sitzung wurde nicht gespeichert.',
+  'missing-handle': 'RSI-Sitzung nicht gespeichert. Der Kontoname war im RSI-Hangar nicht eindeutig lesbar.',
+  'identity-conflict': 'RSI-Sitzung nicht gespeichert. RSI hat unterschiedliche Kontonamen angezeigt. Prüfe, mit welchem Konto du angemeldet bist.',
+  'identity-unavailable': 'RSI-Sitzung nicht gespeichert. Der Kontoname war vorübergehend nicht lesbar. Verbinde dich später erneut.',
+  'profile-mismatch': 'RSI-Sitzung nicht gespeichert. Das RSI-Konto konnte diesem Profil nicht zugeordnet werden.',
+  'missing-auth': 'RSI-Sitzung nicht gespeichert. RSI hat keine wiederverwendbare Anmeldung bereitgestellt.',
+  'auth-changed': 'RSI-Sitzung nicht gespeichert. Die Anmeldung hat sich beim Lesen geändert.',
+};
+function observedLabel(language: 'de' | 'en', value?: string) {
   if (!value) return null;
   const at = new Date(value); if (!Number.isFinite(at.getTime())) return null;
+  const locale = language === 'en' ? 'en-US' : 'de-DE';
   return at.toDateString() === new Date().toDateString()
-    ? `heute ${new Intl.DateTimeFormat('de-DE', { timeStyle: 'short' }).format(at)}`
-    : new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'short' }).format(at);
+    ? `${translate(language, 'heute')} ${new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(at)}`
+    : new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(at);
 }
 function App() {
   const [page, setPage] = useState<'inventory' | 'market' | 'fleet' | 'paints' | 'settings' | 'help'>('inventory');
@@ -142,6 +154,7 @@ function App() {
   const [lastSeen, setLastSeen] = useState<LastSeen | null>(null);
   const [backgroundStatus, setBackgroundStatus] = useState<BackgroundSnapshot['status']>('idle');
   const [restoredFromSavedSession, setRestoredFromSavedSession] = useState(false);
+  const [sessionSave, setSessionSave] = useState<AuthorizationSnapshot['sessionSave']>();
   const [backgroundPending, setBackgroundPending] = useState(false);
   const [hangarProgress, setHangarProgress] = useState<BackgroundSnapshot['progress']>();
   const selectedAccount = useRef(''); const selectionEpoch = useRef(0);
@@ -174,6 +187,8 @@ function App() {
     statusRef.current = status;
     setBackgroundStatus(status);
     setRestoredFromSavedSession(status === 'connected' && restored);
+    // Polls do not repeat the manual save result. Keep it until the next attempt or profile change.
+    if (restored || (status !== 'connected' && status !== 'unavailable')) setSessionSave(undefined);
   }
   function displayAccount(id: string) {
     if (selectedAccount.current === id) return;
@@ -334,11 +349,18 @@ function App() {
     inventorySearchInput.current?.focus();
   }
   const connectionBusy = backgroundPending || backgroundStatus === 'connecting';
-  const stand = observedLabel(observed?.observedAt ?? (latestAcceptedAt ? new Date(latestAcceptedAt).toISOString() : undefined));
-  const connectionText = !account ? 'Kein Kontoprofil' : account.mode === 'demo' ? 'Demobestand · lokal'
-    : connectionBusy ? 'Wird aktualisiert …'
-    : `${backgroundStatus === 'connected' ? 'Verbunden' : backgroundStatus === 'auth-required' ? 'Anmeldung nötig'
-      : backgroundStatus === 'unavailable' ? 'Nicht erreichbar' : 'Lokal gespeichert'}${stand ? ` · Stand ${stand}` : ''}`;
+  const stand = observedLabel(display.settings.language, observed?.observedAt ?? (latestAcceptedAt ? new Date(latestAcceptedAt).toISOString() : undefined));
+  const sessionNotice = sessionSave && t(sessionSaveText[sessionSave]);
+  const inventoryMessage = message || sessionNotice;
+  const sessionUnsaved = backgroundStatus === 'connected' && sessionSave && sessionSave !== 'saved';
+  const connectionLabel = backgroundStatus === 'connected' ? (sessionUnsaved ? 'Verbunden · Sitzung nicht gespeichert' : 'Verbunden')
+    : backgroundStatus === 'auth-required' ? 'Anmeldung nötig' : backgroundStatus === 'consent-required' ? 'Cookie-Auswahl nötig'
+    : backgroundStatus === 'unavailable' ? 'Nicht erreichbar' : 'Lokal gespeichert';
+  const connectionText = !account ? t('Kein Kontoprofil') : account.mode === 'demo' ? t('Demobestand · lokal')
+    : connectionBusy ? t('Wird aktualisiert …') : `${t(connectionLabel)}${stand ? ` · ${t('Stand')} ${stand}` : ''}`;
+  const authorizeOnClick = page === 'inventory' && !viewingBuybacks && filter !== 'Loaner & Beiboote' && !connectionBusy &&
+    (backgroundStatus === 'auth-required' || backgroundStatus === 'consent-required');
+  const reviewCookies = authorizeOnClick && backgroundStatus === 'consent-required';
   async function updateBackground(authorize = false, keepSession = true) {
     if (!account || account.mode !== 'real') return false;
     const id = account.id, epoch = selectionEpoch.current;
@@ -350,22 +372,15 @@ function App() {
         : await call<BackgroundSnapshot>({ action: 'rsi.refresh', accountId: id });
       if (!current(id, epoch)) return false;
       backgroundEpoch.current++; applyBackground(snapshot, id, epoch);
-      if (snapshot.sessionSave) {
-        const notice = {
-          saved: 'RSI-Sitzung für den nächsten Programmstart gespeichert.',
-          failed: 'Hangar gelesen. Die Anmeldung konnte nicht sicher gespeichert werden. Fehlerdetails stehen im Bugreport.',
-          'not-requested': 'Die neue RSI-Sitzung wurde nicht gespeichert.',
-          'missing-handle': 'RSI-Sitzung nicht gespeichert. Der Kontoname war im RSI-Hangar nicht eindeutig lesbar.',
-          'profile-mismatch': 'RSI-Sitzung nicht gespeichert. Das RSI-Konto konnte diesem Profil nicht zugeordnet werden.',
-          'missing-auth': 'RSI-Sitzung nicht gespeichert. RSI hat keine wiederverwendbare Anmeldung bereitgestellt.',
-          'auth-changed': 'RSI-Sitzung nicht gespeichert. Die Anmeldung hat sich beim Lesen geändert.',
-        }[snapshot.sessionSave];
-        setMessage(t(notice));
-      }
+      if (snapshot.sessionSave) setSessionSave(snapshot.sessionSave);
       if (snapshot.readError) setError(snapshot.readError);
       return true;
     } catch (e) {
-      if (current(id, epoch)) { backgroundEpoch.current++; connectionStatus(authorize ? 'auth-required' : 'unavailable'); setError(e instanceof Error ? e.message : 'Verbindung konnte nicht aktualisiert werden.'); }
+      if (current(id, epoch)) {
+        backgroundEpoch.current++;
+        connectionStatus(authorize ? (backgroundStatus === 'consent-required' ? 'consent-required' : 'auth-required') : 'unavailable');
+        setError(e instanceof Error ? t(e.message) : t('Verbindung konnte nicht aktualisiert werden.'));
+      }
       return false;
     } finally {
       if (current(id, epoch)) { pendingRef.current = false; setBackgroundPending(false); }
@@ -443,11 +458,12 @@ function App() {
         {!state?.accounts.length && <option value="">{t("Noch kein Kontoprofil")}</option>}
         {state?.accounts.map(a => <option key={a.id} value={a.id}>{a.name}{a.mode === 'demo' ? ' · Demo' : ''}</option>)}</select></div>
       <div className="connection-profile-status">
-        <div className={'connection-status ' + (connectionBusy ? 'pending' : backgroundStatus)} role="status"><span className="status-dot" aria-hidden="true" /><span>{t(connectionText)}</span></div>
+        <div className={'connection-status ' + (connectionBusy ? 'pending' : backgroundStatus)} role="status" title={sessionUnsaved ? sessionNotice : undefined}><span className="status-dot" aria-hidden="true" /><span>{connectionText}</span></div>
         <button type="button" className="secondary add-profile" disabled={busy||!state} onClick={() => addProfile()}>{t('Benutzer anlegen')}</button>
       </div>
       <div className="connection-actions"><button className="primary" disabled={busy || (page === 'market' && connectionBusy) || (page === 'inventory' && (filter === 'Loaner & Beiboote' ? loanerSnapshot.pending : !account || account.mode !== 'real' || connectionBusy))}
-        onClick={() => page === 'paints' ? void call({action:'paints.refresh'}).catch(()=>setError('Paint-Preise konnten nicht gelesen werden.')) : page === 'inventory' && filter === 'Loaner & Beiboote' ? void call<LoanerSnapshot>({ action: 'loaners.refresh' }).then(setLoanerSnapshot).catch(() => setLoanerSnapshot(s => ({ ...s, error: true }))) : page === 'market' ? void updatePlanner() : page !== 'inventory' ? void call({ action: 'market.refresh' }).catch(() => setError('Marktdaten konnten nicht aktualisiert werden.')) : void updateBackground(!viewingBuybacks && backgroundStatus === 'auth-required')}>{t(page === 'inventory' && !viewingBuybacks && filter !== 'Loaner & Beiboote' && backgroundStatus === 'auth-required' && !connectionBusy ? 'Anmelden' : 'Daten aktualisieren')}</button>
+        title={reviewCookies ? t('RSI öffnen und die Cookie-Einstellungen selbst wählen.') : undefined}
+        onClick={() => page === 'paints' ? void call({action:'paints.refresh'}).catch(()=>setError('Paint-Preise konnten nicht gelesen werden.')) : page === 'inventory' && filter === 'Loaner & Beiboote' ? void call<LoanerSnapshot>({ action: 'loaners.refresh' }).then(setLoanerSnapshot).catch(() => setLoanerSnapshot(s => ({ ...s, error: true }))) : page === 'market' ? void updatePlanner() : page !== 'inventory' ? void call({ action: 'market.refresh' }).catch(() => setError('Marktdaten konnten nicht aktualisiert werden.')) : void updateBackground(authorizeOnClick)}>{t(reviewCookies ? 'Cookies prüfen' : authorizeOnClick ? 'Anmelden' : 'Daten aktualisieren')}</button>
         <SessionReportButton key={accountId} restoredFromSavedSession={restoredFromSavedSession} />
       </div>
     </section>}
@@ -478,7 +494,7 @@ function App() {
         <span>{observed ? `${observed.document.account.identityKind === 'manual-reference' ? 'Zuordnung ungeprüft · ' : ''}noch nicht übernommen`
           : account?.identityStatus === 'manual-confirmed' ? 'Kontozuordnung manuell bestätigt · lokal übernommen' : 'Noch keine Kontozuordnung bestätigt'}</span></div>
       {error && !open && !loginProfile && <div role="alert" className="error">{error}</div>}
-      {message && <p role="status" className="message">{message}</p>}
+      {inventoryMessage && <p role="status" className="message">{inventoryMessage}</p>}
       <div className="stats"><div className="stat"><label>{t("Schiffe & Fahrzeuge")}</label><strong>{shipCount}</strong><small>{t('davon')} {lti} {t('mit LTI')}</small></div>
         <div className="stat"><label>{t("Erkannte CCUs")}</label><strong>{ccus}</strong><small>{t("Einzelne Exemplare · ungeprüfte bleiben erkennbar")}</small></div>
         <div className="stat"><label>{t("Noch zu prüfen")}</label><strong>{unresolved}</strong><small>{t("Lesefehler oder Zuordnungsprobleme")}</small></div></div>
@@ -570,7 +586,7 @@ function App() {
         <button className="delete" disabled={busy || !loginSettings?.stored} onClick={() => void run(async () => {
           if (!loginProfile) return;
           const result = await call<{ deleted: boolean }>({ action: 'rsi.delete', accountId: loginProfile.id });
-          if (result.deleted) { historyTooltips.current.clear(); redrawHistory(value => value + 1); }
+          if (result.deleted) { setSessionSave(undefined); historyTooltips.current.clear(); redrawHistory(value => value + 1); }
           setLoginSettings(await call<LoginSettings>({ action: 'rsi.settings', accountId: loginProfile.id }));
         })}>{t("Gespeicherte Sitzung löschen")}</button>
       </details>
