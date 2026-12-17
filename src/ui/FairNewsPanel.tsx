@@ -38,7 +38,7 @@ export function FairNewsPanel({ news, display, offers, values, advisors, pending
     }
     return result;
   }, [notifications, offers, stale, values]);
-  const advice = useFairPurchaseAdvice(advisors.ready ? advisors.input : null, advisors.signature,
+  const advice = useFairPurchaseAdvice(advisors.ready && advisors.input?.inventoryComplete !== false ? advisors.input : null, advisors.signature,
     [...live.values()].filter(item => item.candidates.rows.length).map(item => item.offer));
   const localDate = new Intl.DateTimeFormat(settings.language === 'de' ? 'de-DE' : 'en-GB', {
     dateStyle: 'medium', timeZone: 'Europe/Berlin',
@@ -54,16 +54,19 @@ export function FairNewsPanel({ news, display, offers, values, advisors, pending
     return (currency === 'EUR' ? '≈ ' : '') + formatMinor(amount, currency, settings.language);
   };
   const tax = settings.taxMode === 'gross' ? vatLabel(settings.vatBasisPoints, settings.language) : t('vor Steuer');
-  function suggestion(row: PurchaseRow | undefined, offerKey: string) {
+  function compareMoney(minor: number, fallbackUsd: boolean) {
+    return '≈ ' + formatMinor(minor, fallbackUsd ? 'USD' : settings.currency, settings.language);
+  }
+  function suggestion(row: PurchaseRow | undefined, offerKey: string, fallbackUsd: boolean) {
     const best = row?.best;
-    if (best && best.benefitUsd !== null && best.benefitUsd > 0 && best.plan) {
+    if (best && best.benefitMinor !== null && best.benefitMinor > 0 && best.plan) {
       const steps = best.plan.steps;
       const index = steps.findIndex(step => step.purchaseQuote?.key === offerKey + ':' + row.candidate.ship.id);
       const step = steps[index];
       if (step) {
         const after = steps.slice(index + 1);
         const route = [step.from.name, step.to.name, ...(after.length > 2 ? [after[0]!.to.name, '…', best.target.name] : after.map(gap => gap.to.name))];
-        return <><strong className="fair-fit">{best.target.name} · {money(best.benefitUsd)} {t('weniger Zukauf')}</strong><small>{route.join(' → ')}</small></>;
+        return <><strong className="fair-fit">{best.target.name} · {compareMoney(best.benefitMinor, fallbackUsd)} {t('weniger Zukauf')}</strong><small>{route.join(' → ')}</small></>;
       }
     }
     switch (row?.status) {
@@ -101,7 +104,13 @@ export function FairNewsPanel({ news, display, offers, values, advisors, pending
         onClick={() => void markSeen(notice.id)}>{t('Gesehen')}</button>;
       const result = advice.get(notice.offerKey);
       const analyzed = result && result !== 'error' ? new Map(result.rows.map(row => [row.candidate.ship.id, row])) : null;
+      const fallbackUsd = !!result && result !== 'error' && result.fallbackUsd;
+      function entryPrice(id: number, estimate: number) {
+        const minor = analyzed?.get(id)?.entryMinor;
+        return minor == null ? money(estimate) : compareMoney(minor, fallbackUsd);
+      }
       const waiting = !advisors.input?.targets.length ? t('Wähle mindestens ein Zielschiff mit geladenem Bestand.')
+        : advisors.input.inventoryComplete === false ? t('Zuerst den Bestand vollständig einlesen. Bereits vorhandene CCUs werden nicht angeboten.')
         : !advisors.ready ? t('Wähle zuerst eine LTI-Startbasis für deine Ziele.')
         : result === 'error' ? t('Kettenprüfung fehlgeschlagen.') : t('Ketten werden geprüft …');
       return <React.Fragment key={notice.id}>
@@ -119,9 +128,9 @@ export function FairNewsPanel({ news, display, offers, values, advisors, pending
             <thead><tr><th scope="col">{t('Ausgangsschiff bei RSI')}</th><th scope="col">Warbond-CCU</th><th scope="col">{t('Vorschlag für deine Ketten')}</th></tr></thead>
             <tbody>{entry.candidates.rows.map((candidate, i) => <tr key={candidate.ship.id}>
               <td><strong>{candidate.ship.name}</strong><small>{t('Schiffswert')} {money(entry.candidates.tier!)}</small></td>
-              <td><strong className="fair-ccu-price">{money(candidate.usdMinor)}</strong>
+              <td><strong className="fair-ccu-price">{entryPrice(candidate.ship.id, candidate.usdMinor)}</strong>
                 {currency === 'EUR' && <small>{usd(candidate.usdMinor)} · {t('vor Steuer')}</small>}</td>
-              {analyzed ? <td>{suggestion(analyzed.get(candidate.ship.id), entry.offer.key)}</td>
+              {analyzed ? <td>{suggestion(analyzed.get(candidate.ship.id), entry.offer.key, fallbackUsd)}</td>
                 : i === 0 && <td rowSpan={entry.candidates.rows.length} className="fair-fit-status"><span role="status">{waiting}</span></td>}
             </tr>)}</tbody>
           </table> : <p className="fair-candidates-missing" role="status">{t(entry.candidates.reason === 'stale' ? 'RSI-Ausgangsschiffe fehlen oder sind veraltet.'

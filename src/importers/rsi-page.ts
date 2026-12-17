@@ -29,9 +29,10 @@ const extractPage = String.raw`(root, live, pageUrl) => {
   const totals = new Set(), activePages = new Set();
   const current = new URL(pageUrl);
   const pageNumber = Number(current.searchParams.get('page') || 1);
-  let next = false, previous = false, unknownNext = false;
+  let forwardPage = 0, previous = false;
   let pagerHasEarlierPage = false, invalidPagerLink = false;
-  if (current.searchParams.get('pagesize') === '10') {
+  // An unfiltered live first page may be short and never need a second fetch.
+  if (!current.search || current.searchParams.get('pagesize') === '10') {
     const lastLink = 'a[rel~="last"], .pagination a[aria-label="Last page"], .pagination a[title="Last page"]';
     const nextLink = 'a[rel~="next"], a.raquo, .raquo a, a:has(.raquo)';
     const previousLink = 'a[rel~="prev"], a.laquo, .laquo a, a:has(.laquo)';
@@ -51,36 +52,41 @@ const extractPage = String.raw`(root, live, pageUrl) => {
     };
     for (const link of root.querySelectorAll([lastLink, nextLink, previousLink, '.pagination a', rsiPagerLink].join(','))) {
       if (list.contains(link)) continue;
-      const isNext = link.matches(nextLink);
+      const isNext = link.matches(nextLink), isPrevious = link.matches(previousLink), isLast = link.matches(lastLink);
       const inRsiPager = link.matches(rsiPagerLink);
-      const isActive = inRsiPager && link.matches('.active, [aria-current="page"]');
+      const inPager = inRsiPager || link.matches('.pagination a');
+      const isActive = inPager && link.matches('.active, [aria-current="page"]');
+      const label = (link.textContent || '').trim();
+      const numbered = inPager && /^\d+$/.test(label);
       const href = link.getAttribute('href');
       const target = linkedPage(href);
-      if (isNext && (target === null || target <= pageNumber)) unknownNext = true;
       if (target === null) {
-        // A malformed page control cannot prove the end of the list.
-        if (inRsiPager && (isActive || /[?&]page=/i.test(href || '') || /^\d+$/.test(link.textContent.trim()))) invalidPagerLink = true;
+        if (isNext || isPrevious || isLast || isActive || numbered || /[?&]page=/i.test(href || '')) invalidPagerLink = true;
         continue;
       }
+      if ((numbered && Number(label) !== target) || (isNext && target <= pageNumber) ||
+          (isPrevious && target >= pageNumber) || (isLast && target < pageNumber)) invalidPagerLink = true;
       if (isActive) activePages.add(target);
-      if (target > pageNumber) next = true;
+      if (target > pageNumber) forwardPage = Math.max(forwardPage, target);
       if (inRsiPager && target < pageNumber) pagerHasEarlierPage = true;
-      if (target === pageNumber - 1 && link.matches(previousLink)) previous = true;
-      if (target >= pageNumber && link.matches(lastLink)) totals.add(target);
+      if (target === pageNumber - 1 && isPrevious) previous = true;
+      if (target >= pageNumber && isLast) totals.add(target);
     }
   }
   if (activePages.size > 1) return { ok: false, reason: 'pagination-conflict' };
   const activePage = activePages.size === 1 ? [...activePages][0] : null;
   // RSI can return its last page again when asked for a higher number. Stop at the
   // active page when the same pager links backwards and offers no forward page.
-  if (activePage === pageNumber && pagerHasEarlierPage && !next && !unknownNext && !invalidPagerLink) totals.add(pageNumber);
-  const totalPages = totals.size === 1 ? [...totals][0] : null;
+  if (activePage === pageNumber && pagerHasEarlierPage && !forwardPage && !invalidPagerLink) totals.add(pageNumber);
+  const reported = totals.size === 1 ? [...totals][0] : null;
+  const uncertain = invalidPagerLink || totals.size > 1 || (reported !== null && forwardPage > reported);
+  const totalPages = uncertain ? null : reported;
   // The legacy RSI pager drops the forward arrow at the end. Require a verified back link
   // here and a verified forward link from the preceding page in the reader.
-  const navigation = next ? 'next' : !unknownNext && totals.size <= 1 &&
+  const navigation = uncertain ? 'uncertain' : forwardPage ? 'next' :
     (totalPages === pageNumber || previous && totalPages === null) ? 'last' : undefined;
   const pagination = { ...(activePage !== null ? { activePage } : {}), ...(totalPages !== null ? { totalPages } : {}),
-    ...(navigation ? { navigation } : {}) };
+    ...(navigation ? { navigation } : {}), ...(forwardPage ? { forwardPage } : {}) };
   if (empty) return { ok: true, type: 'hangarexport', version: 2, handle, pledges: [], ...pagination };
   if (rows.some(n => {
     const id = value(n, '.js-pledge-id'), name = value(n, '.js-pledge-name').split(':')[0].trim();

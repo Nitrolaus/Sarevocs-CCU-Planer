@@ -4,7 +4,7 @@ import {nominalValue,shipValuesStale} from '../market/ship-values';
 import type {PricingSnapshot} from '../pricing/model';
 import {estimatePlanningMinor,euroRateIsStale,matchesShopAmount} from '../pricing/money';
 import { SHOP_PRICE_MAX_AGE, type ShopAmount } from '../market/shop-prices';
-import {purchasePriceReader} from './shopping-list';
+import {purchasePriceReader,type PurchasePriceReader} from './shopping-list';
 export type SearchInput={pool:ChainPool;target:CatalogueShip;offers:readonly TargetOffer[];current:boolean;baseKey?:string;display:PricingSnapshot;
  requiredPurchase?:{key:string;from:ChainModel;to:ChainModel;usdMinor:number}};
 type Score=[number,number,number];
@@ -24,9 +24,9 @@ const stepShape=(s:ChainStep)=>[s.kind,s.from.key,s.to.key,s.kind==='owned'&&!!s
 const baseShape=(b:ChainBase)=>[b.model.key,b.insurance.kind,b.insurance.kind==='months'?b.insurance.months:null,b.protected,b.released,b.multiShip];
 /** A* enumerates model-distinct simple routes; reverse shortest paths provide an admissible bound.
  * Standard gaps may not follow standard gaps: a direct gap has the same USD value.
- * Workbench variants rank the sum of priced, rounded cards. The purchase advisor can simulate a nominal USD route.
+ * The workbench and advisor rank rounded card prices. Both sides of an offer comparison use one price snapshot.
  */
-export function searchChains(input:SearchInput,options:{observedPrices?:boolean;maxVariants?:number;maxOperations?:number;maxMs?:number;maxFrontier?:number}={}):SearchResult{
+export function searchChains(input:SearchInput,options:{observedPrices?:boolean|PurchasePriceReader;pricingAt?:number;maxVariants?:number;maxOperations?:number;maxMs?:number;maxFrontier?:number}={}):SearchResult{
  const {pool,target,offers,current,display}=input,start=Date.now(),maxOps=options.maxOperations??8_000_000,maxMs=options.maxMs??3000,k=Math.max(1,Math.min(5,options.maxVariants??5));
  const result:SearchResult={plans:[],bestProven:false,alternativesComplete:false,basesChecked:0,ccusChecked:pool.ccus.length,modelsChecked:0,unknownModels:0,comparisonCurrency:display.settings.currency,comparisonTaxMode:display.settings.taxMode,fallbackUsd:false,rankingCurrency:'USD',reason:'none'};
  if(pool.limited||pool.ccus.length>500||pool.bases.length>300){result.reason='limit';return result;}
@@ -54,10 +54,12 @@ export function searchChains(input:SearchInput,options:{observedPrices?:boolean;
  const models=[...nodes.values()].sort((a,b)=>a.key.localeCompare(b.key));result.modelsChecked=nodes.size;result.unknownModels=models.filter(m=>m.nominalUsd===null).length;
  if(nodes.size>1200){result.reason='limit';return result;}
  const bases=pool.bases.filter(b=>!input.baseKey||b.key===input.baseKey).sort((a,b)=>a.key.localeCompare(b.key));result.basesChecked=bases.length;
- const rate=display.rate&&!euroRateIsStale(display.rate)?display.rate:null;
- const hasNative=options.observedPrices&&display.shopPrices?.some(quote=>start>=quote.checkedAt&&start-quote.checkedAt<SHOP_PRICE_MAX_AGE&&matchesShopAmount(display.settings,quote.amount));
+ const pricingAt=options.pricingAt??start;
+ const rate=display.rate&&!euroRateIsStale(display.rate,pricingAt)?display.rate:null;
+ const hasNative=options.observedPrices&&display.shopPrices?.some(quote=>pricingAt>=quote.checkedAt&&pricingAt-quote.checkedAt<SHOP_PRICE_MAX_AGE&&matchesShopAmount(display.settings,quote.amount));
  if(!hasNative&&estimatePlanningMinor(1,display.settings,rate)===null){result.fallbackUsd=true;result.comparisonCurrency='USD';result.comparisonTaxMode='net';}
- const priceFor=options.observedPrices?purchasePriceReader(offers,pool.values,current,start,display.shopPrices):null;
+ const priceFor=typeof options.observedPrices==='function'?options.observedPrices:
+   options.observedPrices?purchasePriceReader(offers,pool.values,current,pricingAt,display.shopPrices):null;
  if(priceFor)result.rankingCurrency=result.comparisonCurrency;
  const displayAmounts=new Map<number,number|null>();
  function shown(usd:number, shop?:ShopAmount){
@@ -79,16 +81,34 @@ export function searchChains(input:SearchInput,options:{observedPrices?:boolean;
  }
  let operations=0,draftLimited=false;const guard=()=>{if(++operations>maxOps||operations%2048===0&&Date.now()-start>maxMs)throw Error('SEARCH_LIMIT');};
  const gap=(from:ChainModel,to:ChainModel):ChainStep=>({key:'gap:'+JSON.stringify([from.key,to.key]),kind:'purchase',from,to,validity:'unverified'});
- const distance=new Map<string,Score>([[goal.key,[0,0,0]]]),settled=new Set<string>(),bounds=new Heap();bounds.push({key:goal.key,score:[0,0,0]});
- try{
-  // Relaxed reverse graph remains an admissible bound when a route forbids repeats/two buys.
+ // A relaxed reverse shortest path is a lower bound even with simple routes and consecutive-buy restrictions.
+ function distancesTo(destination:string,initial:Score){
+  const distance=new Map<string,Score>([[destination,initial]]),settled=new Set<string>(),bounds=new Heap();
+  bounds.push({key:destination,score:initial});
   function relax(s:ChainStep,tail:Score){guard();if(settled.has(s.from.key))return;const value=edge(s);if(!value)return;const score=add(value.score,tail);if(!distance.has(s.from.key)||compare(score,distance.get(s.from.key)!)<0){distance.set(s.from.key,score);bounds.push({key:s.from.key,score});}}
   while(true){guard();const entry=bounds.pop();if(!entry)break;if(settled.has(entry.key)||compare(entry.score,distance.get(entry.key)!)!==0)continue;settled.add(entry.key);const to=nodes.get(entry.key)!;
    for(const s of incoming.get(entry.key)??[])relax(s,entry.score);
    if(to.nominalUsd!==null)for(const from of models){guard();if(from.nominalUsd!==null&&from.nominalUsd<to.nominalUsd)relax(gap(from,to),entry.score);}
   }
+  return distance;
+ }
+ try{
+  const distance=distancesTo(goal.key,[0,0,0]);
+  // Avoid enumerating every cheaper alternative that cannot include the mandatory purchase.
+  let beforeQuote:Map<string,Score>|undefined;
+  if(quote){
+   const step=outgoing.get(quote.from.key)!.find(s=>s.purchaseQuote?.key===quote.key)!;
+   const value=edge(step),tail=distance.get(quote.to.key);
+   if(!value||!tail){result.alternativesComplete=true;return result;}
+   beforeQuote=distancesTo(quote.from.key,add(value.score,tail));
+  }
   const frontier=new Heap(),prefixes=new Set<string>(),routes=new Set<string>();
-  function enqueue(p:PathState){guard();const bound=distance.get(p.cursor);if(!bound)return;const key=JSON.stringify([p.base.key,p.steps.map(stepShape)]);if(prefixes.has(key))return;prefixes.add(key);
+  function enqueue(p:PathState){
+   guard();
+   const pending=quote&&beforeQuote&&!p.steps.some(s=>s.purchaseQuote);
+   if(pending&&(p.visited.has(quote.to.key)||p.cursor!==quote.from.key&&p.visited.has(quote.from.key)))return;
+   const bound=(pending?beforeQuote!:distance).get(p.cursor);if(!bound)return;
+   const key=JSON.stringify([p.base.key,p.steps.map(stepShape)]);if(prefixes.has(key))return;prefixes.add(key);
    if(frontier.items.length>=(options.maxFrontier??20000))throw Error('SEARCH_LIMIT');frontier.push({key,score:add(p.score,bound),tie:p.base.insurance.kind==='lti'?0:1,path:p});
   }
   for(const base of bases)enqueue({base,cursor:base.model.key,steps:[],visited:new Set([base.model.key]),score:[0,0,0],previousPurchase:false});

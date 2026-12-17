@@ -4,6 +4,8 @@ let prefix=template.slice(0,template.indexOf(marker)).replaceAll('work/temp/chai
 prefix=prefix.replace("const applied=ccu(","entries.push({...base,pledgeId:'second-base',name:'SYNTHETISCH second base'});\nconst applied=ccu(");
 prefix=prefix.replace("fs.writeFileSync(path.join(folder,'fixture.json')",`fixture.targets[a]=[5,6,null];fixture.market.values={schemaVersion:1,source:'rsi-from-ships',fetchedAt:at,currency:'USD',taxBasis:'net',items:[...ships.map(s=>({id:s.id,name:s.name,minor:offers.find(o=>o.toShipId===s.id).regularMinor})),...[8,9,10].map(id=>({id,name:'SYNTHETIC TIE '+id,minor:5000}))]};
 fixture.drafts={};for(const id of [5,6])fixture.drafts[a+':'+id]={mode:'manual',initialized:true,baseKey:JSON.stringify([id===5?'base':'second-base','current']),baseApprovedKey:JSON.stringify([id===5?'base':'second-base','current']),anchors:[{kind:'owned',key:JSON.stringify(['owned-a','owned-a:ccu']),fromName:ships[1].name,toName:ships[2].name},{kind:'owned',key:JSON.stringify(['owned-b','owned-b:ccu']),fromName:ships[3].name,toName:ships[4].name}]};
+fixture.views[a].document.scope.pagesRead=1;
+fixture.views[a].hangarRead={kind:'reached-end',pagesRead:1,pledgesRead:fixture.views[a].document.pledges.length};
 fs.writeFileSync(path.join(folder,'fixture.json')`);
 const body=String.raw`
 const checks=[],errors=[];let app;

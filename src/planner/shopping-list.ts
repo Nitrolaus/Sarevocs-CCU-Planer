@@ -18,7 +18,8 @@ export type ShoppingList = { items: Item[]; owned: Owned[]; issues: Issue[] };
 
 /** Only current store targets and exact ship identities can support a price estimate. */
 export function purchasePriceReader(offers: readonly TargetOffer[], values: ShipValues | null | undefined,
-  current: boolean, now = Date.now(), quotes: readonly ShopPrice[] = []): PurchasePriceReader {
+  current: boolean, now = Date.now(), quotes: readonly ShopPrice[] = [],
+  excludedWarbond?: { offerKey: string; fromKey: string }): PurchasePriceReader {
   const ready = current && !shipValuesStale(values, now);
   const fromModels = new Map(ready ? values!.items.map(ship => ['matrix:' + ship.id, ship]) : []);
   const store = new Map<string, TargetOffer[]>();
@@ -49,7 +50,7 @@ export function purchasePriceReader(offers: readonly TargetOffer[], values: Ship
     const standard = step.to.nominalUsd;
     if (standard === null || standard <= base || !matches.length) return { kind: 'open' };
 
-    let warbond = Infinity;
+    let warbond = Infinity, observedWarbond: number | undefined, ambiguousShopPrice = false;
     for (const offer of matches) {
       if (!ready || !offer.warbond) continue;
       let starts = warbondStarts.get(offer.key);
@@ -58,10 +59,18 @@ export function purchasePriceReader(offers: readonly TargetOffer[], values: Ship
         starts = new Map(rows.map(row => [row.from.key, row.usdMinor]));
         warbondStarts.set(offer.key, starts);
       }
-      warbond = Math.min(warbond, starts.get(step.from.key) ?? Infinity);
+      const amount = starts.get(step.from.key);
+      if (amount === undefined) continue;
+      // Shop quotes identify the pair and edition, not the SKU. Don't assign an ambiguous quote to either SKU.
+      if (observedWarbond !== undefined && amount !== observedWarbond) ambiguousShopPrice = true;
+      observedWarbond = amount;
+      if (offer.key === excludedWarbond?.offerKey && step.from.key === excludedWarbond.fromKey) continue;
+      if (step.purchaseQuote && step.purchaseQuote.key !== offer.key + ':' + knownFrom?.id) continue;
+      warbond = Math.min(warbond, amount);
     }
     const kind = Number.isFinite(warbond) ? 'warbond' : 'standard';
-    const shop = official.get(`${step.from.key}:${step.to.key}:${kind}`);
+    if (step.purchaseQuote && (kind !== 'warbond' || step.purchaseQuote.usdMinor !== warbond)) return { kind: 'open' };
+    const shop = kind === 'warbond' && ambiguousShopPrice ? undefined : official.get(`${step.from.key}:${step.to.key}:${kind}`);
     const usdMinor = shop?.currency === 'USD' && shop.taxMode === 'net' ? shop.minor : kind === 'warbond' ? warbond : standard - base;
     return shop ? { kind, usdMinor, shop } : { kind, usdMinor };
   };

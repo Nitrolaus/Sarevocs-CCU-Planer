@@ -1,8 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import type {AdvisorInput,PurchaseAdvice} from '../planner/advisor';
 import type {ReservablePlan} from '../planner/reservations';
-import {chainCosts} from '../planner/costs';
-import {shipValuesStale} from '../market/ship-values';
 import type {Pledge} from '../domain/model';
 import {estimatePlanningMinor,euroRateIsStale,formatMinor} from '../pricing/money';
 import {vatLabel} from './vat-label';
@@ -15,22 +13,24 @@ export function PlanningAdvisors({context,active,fairOffer}:{context:AdvisorCont
  useEffect(()=>setNotice(''),[active]);
  const offers=input?.offers.filter(o=>o.change!=='missing'&&o.warbond&&o.warbondMinor!==null&&o.warbondMinor<o.regularMinor)??[];
  const offer=offerKey ? offers.find(o=>o.key===offerKey) : offers[0];
- const purchase=useAdvisor<PurchaseAdvice>(context.ready?input:null,context.signature+':'+(offer?.key??''));
+ const ready=context.ready&&input?.inventoryComplete!==false;
+ const purchase=useAdvisor<PurchaseAdvice>(ready?input:null,context.signature+':'+(offer?.key??''));
  const checkedFairOffer = useRef<FairOfferRequest | null>(null);
  useEffect(() => { setOfferKey(fairOffer?.offerKey ?? ''); }, [fairOffer]);
  useEffect(() => {
    if (!fairOffer || checkedFairOffer.current === fairOffer || !active
-     || !context.ready || !input?.current || offer?.key !== fairOffer.offerKey || offerKey !== fairOffer.offerKey) return;
+     || !ready || !input?.current || offer?.key !== fairOffer.offerKey || offerKey !== fairOffer.offerKey) return;
    checkedFairOffer.current = fairOffer;
    purchase.run(offer);
- }, [fairOffer, active, context.ready, context.signature, input?.current, offer?.key, offerKey]);
+ }, [fairOffer, active, ready, context.signature, input?.current, offer?.key, offerKey]);
  if(!input||!input.targets.length)return <div className="planning-advisors" aria-label={t('Heutiger CCU-Kaufoptimierer')}><p className="advisor-empty">{t('Wähle mindestens ein Zielschiff mit geladenem Bestand.')}</p></div>;
+ if(input.inventoryComplete===false)return <div className="planning-advisors" aria-label={t('Heutiger CCU-Kaufoptimierer')}><p className="advisor-empty">{t('Zuerst den Bestand vollständig einlesen. Bereits vorhandene CCUs werden nicht angeboten.')}</p></div>;
  const display=input.display,rate=display.rate&&!euroRateIsStale(display.rate)?display.rate:null;
  function money(usd:number|null,sign=false){if(usd===null)return t('offen');const converted=estimatePlanningMinor(Math.abs(usd),display.settings,rate);return converted===null?t('Euro-Kurs fehlt'):(usd<0?'− ':sign&&usd>0?'+ ':'')+(usd===0?'':'≈ ')+formatMinor(converted,display.settings.currency,display.settings.language);}
- function cash(minor:number|null,sign=false){return minor===null?t('offen'):(minor<0?'− ':sign&&minor>0?'+ ':'')+(minor===0?'':'≈ ')+formatMinor(Math.abs(minor),display.settings.currency,display.settings.language);}
- function cost(plan:ReservablePlan|null){if(!plan)return null;const c=chainCosts(plan,context.pledges,display,input!.current||!shipValuesStale(input!.pool.values));return c.invalid||c.additional.missing?null:c.additional.knownMinor;}
+ const currency=purchase.result?.fallbackUsd?'USD':display.settings.currency;
+ function cash(minor:number|null,sign=false){return minor===null?t('offen'):(minor<0?'− ':sign&&minor>0?'+ ':'')+(minor===0?'':'≈ ')+formatMinor(Math.abs(minor),currency,display.settings.language);}
  function route(plan:ReservablePlan|null){return !plan?<span>{t('Kein belegbarer Weg gefunden.')}</span>:<div className="advisor-route"><span className="owned">{t('Basis')}: {plan.base?.model.name}</span>{plan.steps.map((step,i)=><React.Fragment key={i}><span className="advisor-arrow" aria-hidden="true">⛓ ›</span><span className={step.kind==='owned'?'owned':'buy'}><small>{t(step.kind==='owned'?'Im Bestand':step.purchaseQuote?'Warbond-Einstieg · ungeprüft':'Noch kaufen')}</small>{step.from.name} → {step.to.name}</span></React.Fragment>)}</div>;}
- const pricesLabel=display.settings.taxMode==='gross'?vatLabel(display.settings.vatBasisPoints,display.settings.language):t('vor Steuer');
+ const pricesLabel=!purchase.result?.fallbackUsd&&display.settings.taxMode==='gross'?vatLabel(display.settings.vatBasisPoints,display.settings.language):t('vor Steuer');
  const evidence=<p className="advisor-evidence">{t('Richtwerte')} · {pricesLabel} · {t('Kaufbarkeit und Anwendbarkeit ungeprüft. Gesperrte CCUs ausgeschlossen.')}</p>;
  return <div className="planning-advisors" aria-label={t('Heutiger CCU-Kaufoptimierer')}>
   {!context.ready&&input.targets.some(r=>!r.baseKey)&&<p className="advisor-warn">{t('Bitte für jedes Ziel zuerst selbst eine LTI-Startbasis wählen.')}</p>}
@@ -39,7 +39,7 @@ export function PlanningAdvisors({context,active,fairOffer}:{context:AdvisorCont
   {!context.ready&&fairOffer&&<p role="status">{t('Wähle zuerst eine LTI-Startbasis für deine Ziele.')}</p>}
   {purchase.result&&<>
    <p className="advisor-meta">{purchase.result.rows.length} {t('Einstiegsschiffe geprüft')} · {t('Preisstufe')}: {money(purchase.result.tierUsd)} · {t('Datenstand')}: {purchase.result.sourceAt?new Date(purchase.result.sourceAt).toLocaleString(display.settings.language==='de'?'de-DE':'en-US',{timeZone:'Europe/Berlin'}):'—'}</p>
-   {!!purchase.result.rows.length&&<div className="advisor-table"><table><thead><tr><th>{t('Ausgangsschiff')} → {offer?.targetName}</th><th>{t('CCU-Richtwert')}</th><th>{t('Ziel / Anschluss')}</th><th>{t('Noch nötiger Zukauf')}</th><th>{t('Vorteil')}</th></tr></thead><tbody>{purchase.result.rows.map(row=><tr key={row.candidate.ship.id}><td><b>{row.candidate.ship.name}</b><details><summary>{t('Anschluss und Vergleich')}</summary>{row.paths.map(path=><div key={path.slot}><p><b>{path.slot+1} · {path.target.name}</b> · {t('Ohne Neukauf')}: {cash(cost(path.withoutPlan))} · {t('Mit Einstieg')}: {cash(cost(path.plan))}{path.reservedFor.length?' · '+t('Vorrang')+': '+path.reservedFor.join(', '):''}</p>{path.reason!=='none'&&<p className="advisor-warn">{t(path.reason==='limit'?'Prüfgrenze erreicht; kein vollständiger Vergleich.':path.reason==='priority'?'Vorrangiges Ziel zuerst klären.':'Kein belegbarer Weg gefunden.')}</p>}{route(path.plan)}</div>)}</details></td><td>{money(row.candidate.usdMinor)}<small>{formatMinor(row.candidate.usdMinor,'USD',display.settings.language)} · USD {t('vor Steuer')}</small></td><td>{row.best?.target.name??'—'}<small>{t({useful:'Günstigerer Weg im bekannten Suchraum',equal:'Gleichwertig',covered:'Bereits abgedeckt',unhelpful:'Kein Vorteil belegt',unproven:'Nicht bestätigt'}[row.status])}</small></td><td className={row.status==='useful'?'advisor-good':''}>{cash(cost(row.best?.plan??null))}</td><td className={row.status==='useful'?'advisor-good':'advisor-warn'}>{cash(row.best&&cost(row.best.withoutPlan)!==null&&cost(row.best.plan)!==null?cost(row.best.withoutPlan)!-cost(row.best.plan)!:null)}</td></tr>)}</tbody></table></div>}
+   {!!purchase.result.rows.length&&<div className="advisor-table"><table><thead><tr><th>{t('Ausgangsschiff')} → {offer?.targetName}</th><th>{t('CCU-Richtwert')}</th><th>{t('Ziel / Anschluss')}</th><th>{t('Noch nötiger Zukauf')}</th><th>{t('Vorteil')}</th></tr></thead><tbody>{purchase.result.rows.map(row=><tr key={row.candidate.ship.id}><td><b>{row.candidate.ship.name}</b><details><summary>{t('Anschluss und Vergleich')}</summary>{row.paths.map(path=><div key={path.slot}><p><b>{path.slot+1} · {path.target.name}</b> · {t('Ohne Neukauf')}: {cash(path.withoutMinor)} · {t('Mit Einstieg')}: {cash(path.withMinor)}{path.reservedFor.length?' · '+t('Vorrang')+': '+path.reservedFor.join(', '):''}</p>{path.reason!=='none'&&<p className="advisor-warn">{t(path.reason==='limit'?'Prüfgrenze erreicht; kein vollständiger Vergleich.':path.reason==='priority'?'Vorrangiges Ziel zuerst klären.':'Kein belegbarer Weg gefunden.')}</p>}{route(path.plan)}</div>)}</details></td><td>{cash(row.entryMinor)}<small>{formatMinor(row.candidate.usdMinor,'USD',display.settings.language)} · USD {t('vor Steuer')}</small></td><td>{row.best?.target.name??'—'}<small>{t({useful:'Günstigerer Weg im bekannten Suchraum',equal:'Gleichwertig',covered:'Bereits abgedeckt',unhelpful:'Kein Vorteil belegt',unproven:'Nicht bestätigt'}[row.status])}</small></td><td className={row.status==='useful'?'advisor-good':''}>{cash(row.best?.withMinor??null)}</td><td className={row.status==='useful'?'advisor-good':'advisor-warn'}>{cash(row.best?.benefitMinor??null)}</td></tr>)}</tbody></table></div>}
    {purchase.result.reason!=='none'&&<p role="status" className="advisor-warn">{t(purchase.result.reason==='stale'?'Angebote oder Schiffswerte veraltet. Bitte öffentliche Daten aktualisieren.':purchase.result.reason==='identity'?'Angebot und RSI-Schiffswerte nicht eindeutig zugeordnet.':purchase.result.reason==='limit'?'Prüfgrenze erreicht; kein vollständiger Vergleich.':'Kein belegbarer Warbond-Vergleich möglich.')}</p>}
   </>}
   {purchase.error&&<p role="alert">{t('Beraterprüfung fehlgeschlagen. Entwürfe bleiben erhalten.')}</p>}

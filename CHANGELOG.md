@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.3.145 · Alpha
+
+Der Warbond-Kaufoptimierer vergleicht jetzt beide Wege bis zum Ziel mit denselben Preisen und berücksichtigt weitere Warbond-Rabatte. Bei unklarer Seitenfolge im Hangar wartet er mit Kaufempfehlungen, bis ein vollständiger Abruf vorliegt. Bereits vorhandene Upgrades bleiben für den Vergleich verfügbar. Beim Hangarabruf genügt ein Rückwärtslink neben einer ungültigen Folgeseite nicht mehr als Beleg für das Ende der Liste.
+
 ## 0.3.144 · Alpha
 
 Nach einem Versandversuch kannst du sofort einen neuen Bugreport öffnen, prüfen und mit der Support-PIN senden. Das gilt auch nach einem Verbindungsfehler. Der Planer liest und schreibt dafür keinen Versandzeitstempel mehr. Jede Vorschau kann nur einmal versendet werden. Mehrfache falsche PIN-Eingaben und eine Begrenzung durch FormSubmit werden getrennt gemeldet.

@@ -315,6 +315,8 @@ try{
       fixture.fairBackup={view:structuredClone(fixture.views[fixture.state.selectedAccountId]),offers:structuredClone(market.offers.items)};
       const view=fixture.views[fixture.state.selectedAccountId];
       view.document.pledges=view.document.pledges.filter(item=>item.pledgeId==='base');
+      view.document.scope.pagesRead=1;
+      view.hangarRead={kind:'reached-end',pagesRead:1,pledgesRead:view.document.pledges.length};
       current.warbondMinor=9000;
       const other=market.offers.items.find(offer=>offer.toShipId===6);
       other.warbond=true;
@@ -323,6 +325,9 @@ try{
         items:[...market.offers.items.map(o=>({id:o.toShipId,name:o.targetName,minor:o.regularMinor})),
           {id:91,name:'Nur in RSI-Ausgangsliste A',minor:8500},{id:92,name:'Nur in RSI-Ausgangsliste B',minor:8500},
           {id:93,name:'Nicht unter Warbond-Wert',minor:9000}]};
+      // Both starts are listed by RSI, but only A can be reached from the chosen base.
+      market.offers.items.push({...current,key:'test:91',toShipId:91,toSkuId:191,targetName:'Nur in RSI-Ausgangsliste A',
+        regularMinor:8500,warbond:false,warbondMinor:null});
       const day=new Date().toISOString().slice(0,10), yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
       market.fairNews={exhibition:'Synthetische Messe',sourceAt:market.offers.sourceAt,status:'fresh',unread:[
         {id:day+':openh:5:105',day,targetName:current.targetName,offerKey:current.key,usdMinor:9000,currentUsdMinor:9000},
@@ -333,6 +338,8 @@ try{
     const refresh=page.locator('.connection-actions').getByRole('button',{name:'Daten aktualisieren',exact:true});
     await refresh.click();
     const news=page.getByRole('region',{name:'Messe-Info · Neue Warbond-CCUs'});
+    const showNews=async()=>{const group=news.locator('.fair-global-notices');if(!await group.evaluate(el=>el.open))await group.locator('summary').click();};
+    await showNews();
     const expired=news.locator('.fair-news-row').filter({hasText:'Abgelaufenes Testangebot'});
     await expired.getByText('Nicht mehr verfügbar',{exact:true}).waitFor();
     assert.equal(await expired.getByRole('button',{name:'Für meine Kette prüfen'}).count(),0);
@@ -344,7 +351,10 @@ try{
     assert.deepEqual(await starts.locator('td:first-child strong').allTextContents(),['Nur in RSI-Ausgangsliste A','Nur in RSI-Ausgangsliste B']);
     assert.deepEqual(await starts.locator('.fair-ccu-price').allTextContents(),['≈ 5,41 €','≈ 5,41 €']);
     assert.equal(await offer.locator('.fair-saving').innerText(),'≈ 10,82 € günstiger');
-    assert.deepEqual(await starts.locator('.fair-fit').allTextContents(),['Liberator · ≈ 10,82 € weniger Zukauf','Liberator · ≈ 10,82 € weniger Zukauf']);
+    // Per-step rounding gives €97.36 - (€81.14 + €5.41) = €10.81, not the standalone discount.
+    assert.deepEqual(await starts.locator('.fair-fit').allTextContents(),['Liberator · ≈ 10,81 € weniger Zukauf']);
+    assert.equal(await starts.last().locator('.fair-fit').count(),0);
+    assert.match(await starts.last().innerText(),/Kein günstigerer Weg für deine Ziele/);
     assert.match(await starts.first().innerText(),/Nur in RSI-Ausgangsliste A → Liberator/);
     await news.getByRole('article',{name:'Alternatives Testziel'}).getByText('Kein günstigerer Weg für deine Ziele',{exact:true}).waitFor();
     await app.evaluate(()=>{
@@ -374,6 +384,7 @@ try{
     await expired.waitFor({state:'hidden'});
     await page.getByRole('button',{name:/Bestand/}).click();
     await page.getByRole('button',{name:/CCU-Planer/}).click();
+    await showNews();
     await news.getByRole('article',{name:'Liberator'}).waitFor();
     assert.equal(await expired.count(),0);
     await app.evaluate(()=>{

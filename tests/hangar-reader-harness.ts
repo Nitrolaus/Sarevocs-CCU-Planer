@@ -353,6 +353,25 @@ app.whenReady().then(async () => {
       }
     });
 
+    await check('NUMBERED_FORWARD_LINK_MUST_NOT_BE_MISTAKEN_FOR_THE_END', async () => {
+      for (const suffix of ['', '&amp;filter=all']) {
+        const pager = '<nav class="pager-wrapper"><a rel="prev" href="?page=1">1</a>' +
+          '<a class="active" href="?page=2">2</a><a href="?page=3&amp;pagesize=10' + suffix + '">3</a></nav>';
+        const pages = {
+          '1': { html: batch(1, 10) + '<a rel="next" href="?page=2">Next</a>' },
+          '2': { html: batch(11, 10) + pager },
+          '3': { html: batch(21, 1) },
+        };
+        await withPage(batch(1, 10), async (value, id, win) => {
+          const candidate = await probe(value, id);
+          expect(candidate.document.pledges.length === 21, 'NUMBERED_FORWARD_LINK_LOST_ITEMS');
+          expect(!!candidate.hangarRead === !suffix, 'UNCERTAIN_NAVIGATION_CLAIMED_COMPLETE');
+          expect((await calls(win)).map(request => request.page).join(',') === '1,2,3', 'UNEXPECTED_PAGE_REQUESTS');
+          await noNetworkViolation(win);
+        }, pages);
+      }
+    });
+
     if (largeHangar) await check('LARGE_HANGAR_240_PAGES_RETRIES_183_AND_STOPS_AT_VERIFIED_END', async () => {
       const last = 240;
       const pages = Object.fromEntries(Array.from({ length: last + 1 }, (_, i) => {

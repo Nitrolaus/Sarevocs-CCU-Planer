@@ -1,12 +1,14 @@
 import type {ChainPlan,ChainPool,ChainStep} from './chain';
 import {analyseReservations,availableForTarget,blockingPlanResources,type ReservablePlan,type ReservationTarget,type ResourceClaim} from './reservations';
-import {searchChains,type SearchResult} from './search';
+import {searchChains,type SearchInput,type SearchResult} from './search';
 import type {CatalogueShip,TargetOffer} from '../market/model';
 import type {PricingSnapshot} from '../pricing/model';
+import {purchasePriceReader,type PurchasePriceReader} from './shopping-list';
+import {additionalCost} from './costs';
 import {withStartBase} from './bases';
 
 export type AdvisorTarget={slot:number;target:CatalogueShip;existing:ReservablePlan|null;manual:boolean;baseKey?:string|null};
-export type AdvisorInput={pool:ChainPool;targets:AdvisorTarget[];offers:readonly TargetOffer[];current:boolean;display:PricingSnapshot};
+export type AdvisorInput={inventoryComplete?:boolean;pool:ChainPool;targets:AdvisorTarget[];offers:readonly TargetOffer[];current:boolean;display:PricingSnapshot};
 export type AdvisorRow={slot:number;target:CatalogueShip;before:ReservablePlan|null;plan:ChainPlan|null;status:'preserved'|'alternative'|'no-path'|'limit'|'upstream'|'base-required'|'base-conflict';conflicts:ResourceClaim[];search:SearchResult|null};
 export type PortfolioAdvice={rows:AdvisorRow[];complete:boolean;reason:'none'|'input'|'limit'|'no-path'};
 type Limits={maxOperations?:number;maxMs?:number;totalMs?:number};
@@ -54,39 +56,118 @@ export function advisePortfolio(input:AdvisorInput,limits:Limits={}):PortfolioAd
 
 export { purchaseCandidates, type PurchaseCandidate } from './warbond-tier';
 import { purchaseCandidates, type PurchaseCandidate } from './warbond-tier';
-export type PurchasePath={slot:number;target:CatalogueShip;plan:ChainPlan|null;withoutPlan:ChainPlan|null;withoutUsd:number|null;withUsd:number|null;benefitUsd:number|null;proven:boolean;reason:'none'|'limit'|'no-path'|'priority'|'basis';reservedFor:string[]};
-export type PurchaseRow={candidate:PurchaseCandidate;paths:PurchasePath[];best:PurchasePath|null;status:'useful'|'equal'|'covered'|'unhelpful'|'unproven'};
-export type PurchaseAdvice={rows:PurchaseRow[];complete:boolean;reason:'none'|'stale'|'identity'|'input'|'limit'|'no-candidates';tierUsd:number|null;discountUsd:number|null;offerKey:string;sourceAt:string|null};
-/** Compare the full remaining cost WITH the offered CCU against an independent route WITHOUT buying it. */
-export function advisePurchase(input:AdvisorInput,offer:TargetOffer,limits:Limits={}):PurchaseAdvice{
- const candidates=purchaseCandidates(input,offer),result:PurchaseAdvice={rows:[],complete:false,reason:candidates.reason,tierUsd:candidates.tier,discountUsd:offer.warbondMinor===null?null:offer.regularMinor-offer.warbondMinor,offerKey:offer.key,sourceAt:input.pool.values?.fetchedAt??null};
- if(candidates.reason!=='none')return result;if(!validTargets(input.targets)){result.reason='input';return result;}
- const start=Date.now(),claims:ReservationTarget[]=[];let upstream=false,limited=false;
- const budgets=()=>({maxVariants:1,maxOperations:limits.maxOperations,maxMs:Math.max(1,Math.min(limits.maxMs??1800,(limits.totalMs??16000)-(Date.now()-start)))});
- const reference=new Map<number,{pool:ChainPool;baseline:SearchResult|null;reservedFor:string[];priorityBlocked:boolean;baseMissing:boolean}>();
- for(const entry of [...input.targets].sort((a,b)=>a.slot-b.slot)){
-  const blocked=analyseReservations(claims).resources,free=availableForTarget(withStartBase(input.pool,entry.baseKey),blocked),remaining=(limits.totalMs??16000)-(Date.now()-start);
-  const baseline=!upstream&&remaining>0?searchChains({...input,pool:free,target:entry.target},budgets()):null;
-  reference.set(entry.slot,{pool:free,baseline,reservedFor:[...new Set(blocked.map(c=>c.winner.name))],priorityBlocked:upstream,baseMissing:!free.bases.length});
-  const manual=entry.manual?canonicalPlan(entry.existing,entry.target,free):null,plan=manual??(baseline?.bestProven?baseline.plans[0]?.plan:null);
-  if(plan)claims.push({slot:entry.slot,targetId:entry.target.id,name:entry.target.name,plan});else upstream=true;
- }
- for(const candidate of candidates.rows){const paths:PurchasePath[]=[];
-  for(const entry of [...input.targets].sort((a,b)=>a.slot-b.slot)){
-   const ref=reference.get(entry.slot)!,key=offer.key+':'+candidate.ship.id;
-   if(ref.priorityBlocked||ref.baseMissing){paths.push({slot:entry.slot,target:entry.target,plan:null,withoutPlan:null,withoutUsd:null,withUsd:null,benefitUsd:null,proven:false,reason:ref.baseMissing?'basis':'priority',reservedFor:ref.reservedFor});continue;}
-   const remaining=(limits.totalMs??16000)-(Date.now()-start),search=remaining>0?searchChains({...input,pool:ref.pool,target:entry.target,requiredPurchase:{key,from:candidate.from,to:candidate.to,usdMinor:candidate.usdMinor}},budgets()):null;
-   const best=search?.bestProven?search.plans[0]:undefined,baseline=ref.baseline?.bestProven?ref.baseline.plans[0]:undefined;
-   const exhausted=!search||search.reason!=='none'&&!search.bestProven||!ref.baseline||!ref.baseline.bestProven&&ref.baseline.reason!=='none';limited ||= exhausted;
-   const withoutUsd=baseline?.rankScore[0]??null,withUsd=best?.rankScore[0]??null;
-   paths.push({slot:entry.slot,target:entry.target,plan:best?.plan??null,withoutPlan:baseline?.plan??null,withoutUsd,withUsd,benefitUsd:withoutUsd!==null&&withUsd!==null?withoutUsd-withUsd:null,proven:!!best&&!!baseline,reason:exhausted?'limit':best?'none':'no-path',reservedFor:ref.reservedFor});
+export type PurchasePath = {
+  slot:number; target:CatalogueShip; plan:ChainPlan|null; withoutPlan:ChainPlan|null;
+  withoutUsd:number|null; withUsd:number|null; benefitUsd:number|null;
+  withoutMinor:number|null; withMinor:number|null; benefitMinor:number|null;
+  proven:boolean; reason:'none'|'limit'|'no-path'|'priority'|'basis'; reservedFor:string[];
+};
+export type PurchaseRow = {
+  candidate:PurchaseCandidate; entryMinor:number|null; paths:PurchasePath[]; best:PurchasePath|null;
+  status:'useful'|'equal'|'covered'|'unhelpful'|'unproven';
+};
+export type PurchaseAdvice = {
+  rows:PurchaseRow[]; complete:boolean; reason:'none'|'stale'|'identity'|'input'|'limit'|'no-candidates'|'inventory';
+  tierUsd:number|null; discountUsd:number|null; offerKey:string; sourceAt:string|null; fallbackUsd:boolean;
+};
+
+function remainingUsd(plan:ChainPlan|null, read:PurchasePriceReader):number|null {
+  if (!plan) return null;
+  let total=0;
+  for (const step of plan.steps) {
+    if (step.kind==='owned') continue;
+    const price=read(step);
+    if (price.kind==='open') return null;
+    total+=price.usdMinor;
   }
-  const viable=paths.filter(p=>p.proven&&p.benefitUsd!==null).sort((a,b)=>b.benefitUsd!-a.benefitUsd!||a.slot-b.slot);
-  // A useful new CCU also goes to the first benefiting target, even if a later target could save more.
-  const firstBenefiting=viable.filter(p=>p.benefitUsd!>0).sort((a,b)=>a.slot-b.slot)[0],best=firstBenefiting??viable[0]??null;
-  const unknown=paths.some(p=>p.reason==='limit'||p.reason==='priority'||p.reason==='basis'||p.withUsd!==null&&!p.proven);
-  result.rows.push({candidate,paths,best,status:best&&best.benefitUsd!>0?'useful':unknown?'unproven':best?.benefitUsd===0?'equal':paths.some(p=>p.withoutUsd===0)?'covered':'unhelpful'});
- }
- result.complete=!limited&&!upstream;result.reason=limited?'limit':'none';
- result.rows.sort((a,b)=>(a.best&&a.best.benefitUsd!>0?a.best.slot:4)-(b.best&&b.best.benefitUsd!>0?b.best.slot:4)||(b.best?.benefitUsd??-Infinity)-(a.best?.benefitUsd??-Infinity)||a.candidate.ship.name.localeCompare(b.candidate.ship.name));return result;
+  return total;
+}
+
+/** Compare full routes in displayed cents. Keep net USD amounts separate for the original price evidence. */
+export function advisePurchase(input:AdvisorInput,offer:TargetOffer,limits:Limits={}):PurchaseAdvice {
+  const start=Date.now(), {pool,offers,display,current}=input;
+  const candidates=purchaseCandidates(input,offer,start);
+  const result:PurchaseAdvice={
+    rows:[],complete:false,reason:candidates.reason,tierUsd:candidates.tier,
+    discountUsd:offer.warbondMinor===null?null:offer.regularMinor-offer.warbondMinor,
+    offerKey:offer.key,sourceAt:pool.values?.fetchedAt??null,fallbackUsd:false
+  };
+  if (candidates.reason!=='none') return result;
+  if (input.inventoryComplete===false) return {...result,reason:'inventory'};
+  if (!validTargets(input.targets)) return {...result,reason:'input'};
+  if (!offers.some(o=>o.change!=='missing' && o.key===offer.key && o.toShipId===offer.toShipId && o.toSkuId===offer.toSkuId
+    && o.targetName===offer.targetName && o.regularMinor===offer.regularMinor
+    && o.warbond && o.warbondMinor===offer.warbondMinor)) return {...result,reason:'stale'};
+
+  const targets=[...input.targets].sort((a,b)=>a.slot-b.slot);
+  const prices=purchasePriceReader(offers,pool.values,current,start,display.shopPrices);
+  const claims:ReservationTarget[]=[];
+  let upstream=false, limited=false;
+  function search(free:ChainPool,target:CatalogueShip,reader:PurchasePriceReader,requiredPurchase?:SearchInput['requiredPurchase']) {
+    const remaining=(limits.totalMs??16000)-(Date.now()-start);
+    if (remaining<=0) { limited=true; return null; }
+    const found=searchChains({pool:free,target,offers,current,display,requiredPurchase},{
+      observedPrices:reader,pricingAt:start,maxVariants:1,maxOperations:limits.maxOperations,
+      maxMs:Math.min(remaining,limits.maxMs??1800)
+    });
+    result.fallbackUsd=found.fallbackUsd;
+    if (!found.bestProven && found.reason!=='none') { limited=true; return null; }
+    return found;
+  }
+
+  // Both searches must see the same ships, including candidate models absent from the hangar.
+  const marketModels=[...(pool.marketModels??[]),...candidates.rows.map(c=>c.from),candidates.rows[0]!.to];
+  // Reserve actual copies from the higher-priority plan once, before simulating any offer.
+  const scopes=targets.map(entry=>{
+    const blocked=analyseReservations(claims).resources;
+    const free=availableForTarget(withStartBase({...pool,marketModels},entry.baseKey),blocked);
+    const reason:PurchasePath['reason']|null=!free.bases.length?'basis':upstream?'priority':null;
+    const currentBest=reason?null:search(free,entry.target,prices);
+    const manual=entry.manual?canonicalPlan(entry.existing,entry.target,free):null;
+    const plan=manual??currentBest?.plans[0]?.plan;
+    if (!reason && plan) claims.push({slot:entry.slot,targetId:entry.target.id,name:entry.target.name,plan});
+    else upstream=true;
+    return {entry,free,reason,currentBest,reservedFor:[...new Set(blocked.map(c=>c.winner.name))]};
+  });
+
+  for (const candidate of candidates.rows) {
+    const quote={key:offer.key+':'+candidate.ship.id,from:candidate.from,to:candidate.to,usdMinor:candidate.usdMinor};
+    const without=purchasePriceReader(offers,pool.values,current,start,display.shopPrices,
+      {offerKey:offer.key,fromKey:candidate.from.key});
+    const paths:PurchasePath[]=scopes.map(({entry,free,reason,currentBest,reservedFor})=>{
+      const {slot,target}=entry;
+      // Reusing the best plan is safe unless removing the offer changes that plan or exposes a shop quote.
+      const buysPair=currentBest?.plans[0]?.plan.steps.some(s=>s.kind==='purchase'
+        && s.from.key===candidate.from.key && s.to.key===candidate.to.key);
+      const hasQuote=display.shopPrices?.some(p=>p.fromId===candidate.ship.id && p.toId===offer.toShipId);
+      const baseline=!reason && (buysPair||hasQuote)?search(free,target,without):currentBest;
+      const required=reason?null:search(free,target,prices,quote);
+      const regular=baseline?.plans[0], selected=required?.plans[0];
+      const plan=selected?.plan??null, withoutPlan=regular?.plan??null;
+      const withoutUsd=remainingUsd(withoutPlan,without), withUsd=remainingUsd(plan,prices);
+      const withoutMinor=regular?.score[0]??null, withMinor=selected?.score[0]??null;
+      const proven=!!baseline?.bestProven && !!required?.bestProven
+        && baseline.comparisonCurrency===required.comparisonCurrency && baseline.comparisonTaxMode===required.comparisonTaxMode;
+      return {slot,target,plan,withoutPlan,withoutUsd,withUsd,withoutMinor,withMinor,reservedFor,proven,
+        benefitUsd:proven&&withoutUsd!==null&&withUsd!==null?withoutUsd-withUsd:null,
+        benefitMinor:proven&&withoutMinor!==null&&withMinor!==null?withoutMinor-withMinor:null,
+        reason:reason??(!baseline||!required?'limit':proven?'none':'no-path')};
+    });
+    // A lower slot may not claim the purchase while a higher slot's comparison is unresolved.
+    const firstUnknown=paths.findIndex(p=>p.reason==='limit'||p.reason==='priority'||p.reason==='basis'||p.withMinor!==null&&!p.proven);
+    const eligible=firstUnknown<0?paths:paths.slice(0,firstUnknown);
+    const viable=eligible.filter(p=>p.proven && p.benefitMinor!==null);
+    const best=viable.find(p=>p.benefitMinor!>0)??(firstUnknown<0?
+      viable.sort((a,b)=>b.benefitMinor!-a.benefitMinor!)[0]??null:null);
+    const entry=additionalCost({key:quote.key,kind:'purchase',from:quote.from,to:quote.to,purchaseQuote:quote},display,current,prices);
+    const entryMinor=result.fallbackUsd?entry.usdMinor:entry.minor;
+    result.rows.push({candidate,entryMinor,paths,best,status:best&&best.benefitMinor!>0?'useful':
+      firstUnknown>=0?'unproven':best?.benefitMinor===0?'equal':paths.some(p=>p.withoutMinor===0)?'covered':'unhelpful'});
+  }
+  result.complete=!limited&&!upstream;
+  result.reason=limited?'limit':'none';
+  const rank=(row:PurchaseRow)=>row.status==='useful'?row.best!.slot:4;
+  result.rows.sort((a,b)=>rank(a)-rank(b)||(b.best?.benefitMinor??-Infinity)-(a.best?.benefitMinor??-Infinity)
+    ||a.candidate.ship.name.localeCompare(b.candidate.ship.name));
+  return result;
 }
